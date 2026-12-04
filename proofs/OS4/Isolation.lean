@@ -1,5 +1,7 @@
 import OS4.Search
 import OS4.Footprint
+import OS4.Words.Kernel
+import OS4.Words.NetTelnet
 import OS4.Words.Sandbox
 
 /-!
@@ -47,9 +49,10 @@ variable (B : Box)
 vectors `'type` and `'bye`, which say what TYPE and BYE run; and `term-conn`,
 the connection a network session's terminal sends on. -/
 def userSupp (a : Cell) : Prop :=
-  ((a - (B.p + 8)).toNat < 8 ∨ (a - (B.p + 360)).toNat < 16) ∨
-    ((a - (B.p + 176)).toNat < 8 ∨ (a - (B.p + 144)).toNat < 8 ∨ (a - (B.p + 448)).toNat < 8 ∨
-      (a - (B.p + 344)).toNat < 8)
+  ((a - (B.p + Words.«state».off)).toNat < 8 ∨
+    ((a - (B.p + Words.«#order».off)).toNat < 8 ∨ (a - (B.p + Words.«context».off)).toNat < 8)) ∨
+    ((a - (B.p + Words.«task-buffers».off)).toNat < 8 ∨ (a - (B.p + Words.«'type».off)).toNat < 8 ∨
+      (a - (B.p + Words.«'bye».off)).toNat < 8 ∨ (a - (B.p + Words.«term-conn».off)).toNat < 8)
 /-- The bytes beyond the user area it rests on: `current`, the wordlist's
 cell, and each header's link and length byte; and every byte outside the
 task's own memory that nothing else writes, which is what makes keeping the
@@ -71,11 +74,12 @@ def Allowed (xt : Cell) : Prop := ∃ h ∈ B.hs, xt = xtOf B.m0 h
 structure Ok : Prop where
   order : rd B.m0 (uOrder + B.p) 8 = 1
   context : rd B.m0 (uContext + B.p) 8 = B.wid
-  state : rd B.m0 (B.p + 8) 8 = 0
+  state : rd B.m0 (B.p + Words.«state».off) 8 = 0
   notCurrent : B.wid ≠ rd B.m0 currentA 8
   chain : Chain B.m0 (rd B.m0 B.wid 8) B.hs
-  apart : ∀ a, B.dictSupp a → 512 ≤ (a - B.p).toNat
-  bufs : ∀ a, B.supp a → 128 ≤ (a - (rd B.m0 (B.p + 176) 8 + 1032)).toNat
+  apart : ∀ a, B.dictSupp a → Words.«/user».val.toNat ≤ (a - B.p).toNat
+  bufs : ∀ a, B.supp a → Words.«/numbuf».val.toNat ≤
+    (a - (rd B.m0 (B.p + Words.«task-buffers».off) 8 + Words.«/pad».val + Words.«/tib».val + Words.«/sbuf».val)).toNat
 
 end Box
 
@@ -100,12 +104,12 @@ theorem Box.rd_eq (hI : B.Inv m) (x : Cell) (n : Nat) (hx : ∀ i, i < n → B.s
   rd_congr m B.m0 n x fun i hi => hI _ (hx i hi)
 
 theorem Box.facts (hB : B.Ok) (hI : B.Inv m) :
-    rd m (uOrder + B.p) 8 = 1 ∧ rd m (uContext + B.p) 8 = B.wid ∧ rd m (B.p + 8) 8 = 0 ∧
+    rd m (uOrder + B.p) 8 = 1 ∧ rd m (uContext + B.p) 8 = B.wid ∧ rd m (B.p + Words.«state».off) 8 = 0 ∧
     B.wid ≠ rd m currentA 8 ∧ Chain m (rd m B.wid 8) B.hs ∧
     ∀ h ∈ B.hs, rd m (h + 8) 1 = rd B.m0 (h + 8) 1 := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [B.rd_eq hI _ 8 fun i hi => Or.inl (Or.inl (Or.inr (by simp [uOrder]; bv_omega))), hB.order]
-  · rw [B.rd_eq hI _ 8 fun i hi => Or.inl (Or.inl (Or.inr (by simp [uContext]; bv_omega))), hB.context]
+  · rw [B.rd_eq hI _ 8 fun i hi => Or.inl (Or.inl (Or.inr (Or.inl (by simp [uOrder]; bv_omega)))), hB.order]
+  · rw [B.rd_eq hI _ 8 fun i hi => Or.inl (Or.inl (Or.inr (Or.inr (by simp [uContext]; bv_omega)))), hB.context]
   · rw [B.rd_eq hI _ 8 fun i hi => Or.inl (Or.inl (Or.inl (by bv_omega))), hB.state]
   · rw [B.rd_eq hI _ 8 fun i hi => Or.inr (Or.inl (by bv_omega))]
     exact hB.notCurrent
@@ -203,15 +207,15 @@ def R (B : Box) : Nat → List Cell → Prop
   | 7, ds | 19, ds | 20, ds | 21, ds | 28, ds => At B 0 ds
   | 8, ds | 9, ds | 10, ds | 13, ds | 22, ds | 23, ds => At B 1 ds
   | 11, ds | 12, ds => At B 2 ds
-  | 24, ds => At B 2 ds ∧ ds.head? = some (B.p + 8)
+  | 24, ds => At B 2 ds ∧ ds.head? = some (B.p + Words.«state».off)
   | 25, ds => At B 2 ds ∧ ds.head? = some 0
   | 26, ds => At B 2 ds ∧ ∀ x, ds.head? = some x → x ≠ 0
   | 27, ds => At B 1 ds ∧ ∀ x, ds.head? = some x → x ≠ 0
   | 29, ds => ∃ xt t, ds = xt :: t ∧ B.Allowed xt
   | 31, _ | 32, _ | 44, _ => False
-  | 16, ds => ds.head? = some (B.p + 248)
+  | 16, ds => ds.head? = some (B.p + Words.«errname#2».off)
   | 18, ds => ds.head? = some 18446744073709551602
-  | 42, ds => ds.head? = some (B.p + 8)
+  | 42, ds => ds.head? = some (B.p + Words.«state».off)
   | 43, ds => ds.head? = some 0
   | _, _ => True
 
@@ -384,7 +388,7 @@ theorem two_store (s : S) (a : Cell) (t : List Cell) (hds : s.ds = a :: t) :
     rw [wr_far _ _ _ _ (by bv_omega)]
 
 /-- The support misses `errname`'s two cells. -/
-theorem Box.supp_errname (hB : B.Ok) : ∀ a, B.supp a → 16 ≤ (a - (B.p + 248)).toNat := by
+theorem Box.supp_errname (hB : B.Ok) : ∀ a, B.supp a → 16 ≤ (a - (B.p + Words.«errname#2».off)).toNat := by
   intro a ha
   rcases ha with h | h
   · simp only [Box.userSupp] at h
@@ -393,7 +397,7 @@ theorem Box.supp_errname (hB : B.Ok) : ∀ a, B.supp a → 16 ≤ (a - (B.p + 24
     bv_omega
 
 theorem k16 (hB : B.Ok) : KeepsE (Q B) B.Inv 16 (.call Words.«2!») := by
-  have at16 : ∀ s : S, R B 16 s.ds → ∃ t, s.ds = (B.p + 248) :: t := by
+  have at16 : ∀ s : S, R B 16 s.ds → ∃ t, s.ds = (B.p + Words.«errname#2».off) :: t := by
     intro s hr
     simp only [R] at hr
     rcases hd : s.ds with _ | ⟨a, t⟩ <;> rw [hd] at hr <;> simp at hr
@@ -409,7 +413,7 @@ theorem k16 (hB : B.Ok) : KeepsE (Q B) B.Inv 16 (.call Words.«2!») := by
     exact fun a ha => ((two_store s _ t ht).2 fl hs a (Box.supp_errname hB a ha)).trans (hI a ha)
 
 /-- `errname` pushes its address. -/
-theorem errname_ok (s s' : S) (h : Words.«errname#2» s = .ok s') : s'.ds = (s.up + 248) :: s.ds := by
+theorem errname_ok (s s' : S) (h : Words.«errname#2» s = .ok s') : s'.ds = (s.up + Words.«errname#2».off) :: s.ds := by
   rcases s with ⟨ds, rs, m, u, e⟩
   simp [forth] at h
   subst h

@@ -14,8 +14,8 @@ namespace OS4.Parsers
 open OS4
 
 /-- The frame being handled, and the counter `frame-in` bumps. -/
-abbrev rxFrame : Cell := dictTop - 12424
-abbrev framesIn : Cell := wordAddr "frames-in" + 8
+abbrev rxFrame : Cell := Words.«rx-frame».val
+abbrev framesIn : Cell := Words.«frames-in».val
 
 /-- A handler's outcome, passed on as it is (the thread's call of it). -/
 def pass : Except Fail S → Except Fail S

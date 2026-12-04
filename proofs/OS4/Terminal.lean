@@ -23,10 +23,10 @@ open OS4
 /-- What the task's terminal vectors run when INTERPRET starts. That an xt
 runs the word named is the dumper's word, as for `hdump`. -/
 structure Box.Term (B : Box) : Prop where
-  type : dispatch (rd B.m0 (B.p + 144) 8) = Words.«console-type» ∨
-    dispatch (rd B.m0 (B.p + 144) 8) = Words.«telnet-type»
-  bye : dispatch (rd B.m0 (B.p + 448) 8) = Prim.bye ∨
-    dispatch (rd B.m0 (B.p + 448) 8) = Words.«end-session»
+  type : dispatch (rd B.m0 (B.p + Words.«'type».off) 8) = Words.«console-type» ∨
+    dispatch (rd B.m0 (B.p + Words.«'type».off) 8) = Words.«telnet-type»
+  bye : dispatch (rd B.m0 (B.p + Words.«'bye».off) 8) = Prim.bye ∨
+    dispatch (rd B.m0 (B.p + Words.«'bye».off) 8) = Words.«end-session»
 
 section
 variable {B : Box}
@@ -34,35 +34,35 @@ variable {B : Box}
 /-! ## The vectored words: run the xt in their cell -/
 
 theorem type_ok (s s' : S) (h : Words.«type» s = .ok s') :
-    dispatch (rd s.mem (s.up + 144) 8) s = .ok s' := by
+    dispatch (rd s.mem (s.up + Words.«'type».off) 8) s = .ok s' := by
   rcases s with ⟨ds, rs, m, u, e⟩
   simp only [Words.«type», Words.«type».code, Words.«'type», Words.«'type».code, thread, run, forth,
     List.getElem?_cons_succ, List.getElem?_cons_zero, List.length_cons, List.length_nil] at h
-  rw [BitVec.add_comm 144 u] at h
+  rw [BitVec.add_comm Words.«'type».off u] at h
   split at h <;> simp_all
 
 theorem type_err (s : S) (fl : Fail) (h : Words.«type» s = .error fl) :
-    dispatch (rd s.mem (s.up + 144) 8) s = .error fl := by
+    dispatch (rd s.mem (s.up + Words.«'type».off) 8) s = .error fl := by
   rcases s with ⟨ds, rs, m, u, e⟩
   simp only [Words.«type», Words.«type».code, Words.«'type», Words.«'type».code, thread, run, forth,
     List.getElem?_cons_succ, List.getElem?_cons_zero, List.length_cons, List.length_nil] at h
-  rw [BitVec.add_comm 144 u] at h
+  rw [BitVec.add_comm Words.«'type».off u] at h
   split at h <;> simp_all
 
 theorem bye_err (s : S) (fl : Fail) (h : Words.«bye#2» s = .error fl) :
-    dispatch (rd s.mem (s.up + 448) 8) s = .error fl := by
+    dispatch (rd s.mem (s.up + Words.«'bye».off) 8) s = .error fl := by
   rcases s with ⟨ds, rs, m, u, e⟩
   simp only [Words.«bye#2», Words.«bye#2».code, Words.«'bye», Words.«'bye».code, thread, run, forth,
     List.getElem?_cons_succ, List.getElem?_cons_zero, List.length_cons, List.length_nil] at h
-  rw [BitVec.add_comm 448 u] at h
+  rw [BitVec.add_comm Words.«'bye».off u] at h
   split at h <;> simp_all
 
 theorem bye_ok (s s' : S) (h : Words.«bye#2» s = .ok s') :
-    dispatch (rd s.mem (s.up + 448) 8) s = .ok s' := by
+    dispatch (rd s.mem (s.up + Words.«'bye».off) 8) s = .ok s' := by
   rcases s with ⟨ds, rs, m, u, e⟩
   simp only [Words.«bye#2», Words.«bye#2».code, Words.«'bye», Words.«'bye».code, thread, run, forth,
     List.getElem?_cons_succ, List.getElem?_cons_zero, List.length_cons, List.length_nil] at h
-  rw [BitVec.add_comm 448 u] at h
+  rw [BitVec.add_comm Words.«'bye».off u] at h
   split at h <;> simp_all
 
 /-! ## The words the vectors may hold -/
@@ -78,7 +78,7 @@ theorem eof_frame (W) : Frame W Words.«eof» := uvar_frame rfl W
 
 /-- `end-session`: store true in `eof`, which the support misses. -/
 theorem end_session_keeps (hB : B.Ok) : B.Keeps Words.«end-session» := by
-  refine (thread_keeps_at (F := fun pc s => pc = 2 → ∃ t, s.ds = (B.p + 432) :: t)
+  refine (thread_keeps_at (F := fun pc s => pc = 2 → ∃ t, s.ds = (B.p + Words.«eof».off) :: t)
     (fun _ h => absurd h (by decide)) ?_).1
   simp only [Words.«end-session».code, forall_getElem?_cons, forall_getElem?_nil, and_true]
   refine ⟨gk (nk (pushConst_frame _ _)) (fun _ _ _ _ _ _ h => absurd h (by decide)),

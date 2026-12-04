@@ -16,7 +16,7 @@ namespace OS4.Parsers
 open OS4
 
 /-- The packet: rx-frame after its Ethernet header. -/
-abbrev rxIp : Cell := dictTop - 12424#64 + 14#64
+abbrev rxIp : Cell := Words.«rx-frame».val + 14#64
 /-- Its header length, from the first byte. -/
 abbrev ihlOf (m : Mem) : Cell := (rd m rxIp 1 &&& 15#64) * 4#64
 
@@ -43,10 +43,10 @@ theorem ip_check_sum (k : Nat) (ihl len : Cell) (s r : List Cell) (m : Mem) (p :
     ∃ f m2 e2, run Words.«ip-check».code (k + 7) 27 ⟨ihl :: len :: s, r, m, p, e⟩ =
       if f = 0#64 then run Words.«ip-check».code (k + 3) 34 ⟨ihl :: len :: s, r, m2, p, e2⟩
       else .ok ⟨0#64 :: s, r, m2, p, e2⟩ := by
-  have hs := Words.«checksum».spec [ihl, dictTop - 12424#64 + 14#64] [] (ihl :: len :: s) r m p e rfl rfl
+  have hs := Words.«checksum».spec [ihl, rxIp] [] (ihl :: len :: s) r m p e rfl rfl
   simp only [List.cons_append, List.nil_append] at hs
   rw [show k + 7 = k + 3 + 1 + 1 + 1 + 1 by omega]
-  cases hck : Words.«checksum» ⟨ihl :: (dictTop - 12424#64 + 14#64) :: ihl :: len :: s, r, m, p, e⟩ with
+  cases hck : Words.«checksum» ⟨ihl :: rxIp :: ihl :: len :: s, r, m, p, e⟩ with
   | error x =>
     left
     refine ⟨x, ?_⟩
@@ -82,8 +82,8 @@ theorem ip_check_total (k : Nat) (ihl len : Cell) (s r : List Cell) (m : Mem) (p
   simp only [Words.«ip-check».code]
   generalize Words.«checksum» = CK
   simp only [n16, rxIp]
-  generalize ht : rd m (dictTop - 12424#64 + 14#64 + 2#64) 1 <<< 8 |||
-    rd m (dictTop - 12424#64 + 14#64 + 2#64 + 1#64) 1 = t
+  generalize ht : rd m (Words.«rx-frame».val + 14#64 + 2#64) 1 <<< 8 |||
+    rd m (Words.«rx-frame».val + 14#64 + 2#64 + 1#64) 1 = t
   by_cases h1 : BitVec.slt len t = false <;>
   by_cases h2 : BitVec.slt t ihl = false <;>
   simp_all [forth]
@@ -139,18 +139,18 @@ length, so the data it hands a port's handler (`ul - 8` bytes after the
 header) lies inside the payload. -/
 theorem udp_in_head (k : Nat) (len seg : Cell) (s r : List Cell) (m : Mem) (p : Cell) (e : Nat) :
     run Words.«udp-in».code (k + 19) 0 ⟨len :: seg :: s, r, m, p, e⟩ =
-      if BitVec.slt (n16 (wr m (wordAddr "rx-udp" + 8#64) 8 seg) (seg + 4#64)) 8#64 = false ∧
-         BitVec.slt len (n16 (wr m (wordAddr "rx-udp" + 8#64) 8 seg) (seg + 4#64)) = false
+      if BitVec.slt (n16 (wr m Words.«rx-udp».val 8 seg) (seg + 4#64)) 8#64 = false ∧
+         BitVec.slt len (n16 (wr m Words.«rx-udp».val 8 seg) (seg + 4#64)) = false
       then run Words.«udp-in».code (k + 2) 20
-        ⟨n16 (wr m (wordAddr "rx-udp" + 8#64) 8 seg) (seg + 4#64) :: seg :: s, r,
-          wr m (wordAddr "rx-udp" + 8#64) 8 seg, p, e⟩
-      else .ok ⟨s, r, wr m (wordAddr "rx-udp" + 8#64) 8 seg, p, e⟩ := by
+        ⟨n16 (wr m Words.«rx-udp».val 8 seg) (seg + 4#64) :: seg :: s, r,
+          wr m Words.«rx-udp».val 8 seg, p, e⟩
+      else .ok ⟨s, r, wr m Words.«rx-udp».val 8 seg, p, e⟩ := by
   rw [show k + 19 = k + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 by omega]
   simp only [Words.«udp-in».code, n16]
   generalize Words.«sum16» = S16
   generalize Words.«fold» = FD
-  generalize ht : rd (wr m (wordAddr "rx-udp" + 8#64) 8 seg) (seg + 4#64) 1 <<< 8 |||
-    rd (wr m (wordAddr "rx-udp" + 8#64) 8 seg) (seg + 4#64 + 1#64) 1 = t
+  generalize ht : rd (wr m Words.«rx-udp».val 8 seg) (seg + 4#64) 1 <<< 8 |||
+    rd (wr m Words.«rx-udp».val 8 seg) (seg + 4#64 + 1#64) 1 = t
   by_cases h1 : BitVec.slt t 8#64 = false <;>
   by_cases h2 : BitVec.slt len t = false <;>
   simp_all [forth]
@@ -163,11 +163,11 @@ data length `i-len` is `len - hlen` and the data `i-data` starts at
 theorem tcp_in_head (k : Nat) (len seg : Cell) (s r : List Cell) (m : Mem) (p : Cell) (e : Nat) :
     let F := n16 m (seg + 12#64)
     let H := (F >>> 12) * 4#64
-    let m1 := wr m (wordAddr "i-flags" + 8#64) 8 (F &&& 63#64)
+    let m1 := wr m Words.«i-flags».val 8 (F &&& 63#64)
     run Words.«tcp-in».code (k + 30) 21 ⟨len :: seg :: s, r, m, p, e⟩ =
       if BitVec.slt len H = false ∧ BitVec.slt H 20#64 = false
       then run Words.«tcp-in».code k 54 ⟨seg :: s, H :: r,
-        wr (wr m1 (wordAddr "i-len" + 8#64) 8 (len - H)) (wordAddr "i-data" + 8#64) 8 (seg + H), p, e⟩
+        wr (wr m1 Words.«i-len».val 8 (len - H)) Words.«i-data».val 8 (seg + H), p, e⟩
       else .ok ⟨s, r, m1, p, e⟩ := by
   intro F H m1
   rw [show k + 30 = k + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 +

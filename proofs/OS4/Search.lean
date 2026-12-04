@@ -66,11 +66,11 @@ theorem searchList_chain (nt u a : Cell) (s r : List Cell) (m : Mem) (p : Cell) 
 /-! ## FIND-NAME with one wordlist -/
 
 /-- The user-area cells that hold the search order (`#order`, `context`). -/
-abbrev uOrder : Cell := 360
-abbrev uContext : Cell := 368
+abbrev uOrder : Cell := Words.«#order».off
+abbrev uContext : Cell := Words.«context».off
 
 /-- The cell `current` keeps the compilation wordlist in. -/
-noncomputable abbrev currentA : Cell := wordAddr "current" + 8
+noncomputable abbrev currentA : Cell := Words.«current».val
 
 set_option maxHeartbeats 4000000 in
 /-- With a search order of one wordlist wid (not the compilation wordlist,

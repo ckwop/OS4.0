@@ -42,7 +42,7 @@ theorem net_poll_copy (k : Nat) (len id addr : Cell) (s r : List Cell) (m : Mem)
       run Words.«net-poll».code (k + 21) 15 ⟨len :: id :: addr :: s, r, m, p, e⟩ =
         run Words.«net-poll».code k 40
           ⟨id :: s, clamp (len - 12) :: r,
-            Prim.cmoveM (clamp (len - 12)).toNat m (id * 2048 + (wordAddr "rx-bufs" + 8) + 12) addr,
+            Prim.cmoveM (clamp (len - 12)).toNat m (id * 2048 + Words.«rx-bufs».val + 12) addr,
             p, e⟩) := by
   rw [show k + 21 = k + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 +
     1 by omega]
@@ -65,8 +65,8 @@ theorem net_send_copy (k : Nat) (len addr : Cell) (s r : List Cell) (m : Mem) (p
     run Words.«net-send».code (k + 19) 5 ⟨len :: addr :: s, r, m, p, e⟩ =
       if clamp len = 0 then .ok ⟨s, r, m, p, e⟩
       else run Words.«net-send».code k 26 ⟨s, clamp len :: r,
-        Prim.cmoveM (clamp len).toNat (Prim.fillM 12 m (wordAddr "tx-buf" + 8) 0) addr
-          (wordAddr "tx-buf" + 8 + 12), p, e⟩ := by
+        Prim.cmoveM (clamp len).toNat (Prim.fillM 12 m Words.«tx-buf».val 0) addr
+          (Words.«tx-buf».val + 12), p, e⟩ := by
   rw [show k + 19 = k + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 by omega]
   unfold clamp
   cases h1 : len.slt 0#64 <;> cases h2 : (2036#64).slt len <;> by_cases h0 : len = 0#64 <;>
@@ -75,9 +75,9 @@ theorem net_send_copy (k : Nat) (len addr : Cell) (s r : List Cell) (m : Mem) (p
 /-- So the header and the copy write the 2048 bytes of `tx-buf`, and nothing
 else. -/
 theorem net_send_copy_bounded (n : Cell) (hn : n.toNat ≤ 2036) (m : Mem) (addr x : Cell)
-    (hx : 2048 ≤ (x - (wordAddr "tx-buf" + 8)).toNat) :
-    Prim.cmoveM n.toNat (Prim.fillM 12 m (wordAddr "tx-buf" + 8) 0) addr
-      (wordAddr "tx-buf" + 8 + 12) x = m x := by
+    (hx : 2048 ≤ (x - Words.«tx-buf».val).toNat) :
+    Prim.cmoveM n.toNat (Prim.fillM 12 m Words.«tx-buf».val 0) addr
+      (Words.«tx-buf».val + 12) x = m x := by
   rw [cmoveM_other x _ _ addr _ fun j hj hxa => by subst hxa; bv_omega]
   exact fillM_other x _ m _ 0 fun j hj hxa => by subst hxa; bv_omega
 
@@ -164,10 +164,10 @@ theorem avail_cell (i : Nat) (hi : i < 8) : (24#64 + BitVec.ofNat 64 i).toNat < 
 descriptor table just after the 40-byte record (aligned to 16), and the
 available ring just after the table. Nothing writes the record afterwards. -/
 structure RxQueue (m : Mem) (D AV : Cell) : Prop where
-  size : rd m (wordAddr "#rx-bufs" + 16#64) 8 = 64#64
-  desc : rd m (wordAddr "#rx-bufs" + 16#64 + 16#64) 8 = D
-  avail : rd m (wordAddr "#rx-bufs" + 16#64 + 24#64) 8 = AV
-  gap : 40 ≤ (D - (wordAddr "#rx-bufs" + 16#64)).toNat ∧ (D - (wordAddr "#rx-bufs" + 16#64)).toNat ≤ 55
+  size : rd m Words.«rx-vq».val 8 = 64#64
+  desc : rd m (Words.«rx-vq».val + 16#64) 8 = D
+  avail : rd m (Words.«rx-vq».val + 24#64) 8 = AV
+  gap : 40 ≤ (D - Words.«rx-vq».val).toNat ∧ (D - Words.«rx-vq».val).toNat ≤ 55
   after : AV = D + 1024#64
 
 /-- `RxQueue.gap` (and `TxQueue`'s, `BlkQueue`'s) is what `new-vq`'s
@@ -194,11 +194,11 @@ theorem rx_post_frame (id : Cell) (s r : List Cell) (m : Mem) (p : Cell) (e : Na
       ∀ x : Cell, 1024 ≤ (x - D).toNat → 132 ≤ (x - AV).toNat → 4 ≤ (x - (b + 80#64)).toNat →
         m' x = m x := by
   obtain ⟨hsz, hD, hAV, ⟨g1, g2⟩, hAD⟩ := hq
-  generalize hQ : wordAddr "#rx-bufs" + 16#64 = Q at hsz hD hAV g1 g2
+  generalize hQ : Words.«rx-vq».val = Q at hsz hD hAV g1 g2
   have hsepD2 : 1024 ≤ (Q - D).toNat := by bv_omega
   have hsep1 : 132 ≤ (Q + 24#64 - AV).toNat := by subst hAD; bv_omega
   have hsep2 : 8 ≤ (AV - (Q + 24#64)).toNat := by subst hAD; bv_omega
-  obtain ⟨m1, h1, f1⟩ := desc_store_frame (id * 2048#64 + (wordAddr "rx-bufs" + 8#64)) 2048#64 2#64 0#64
+  obtain ⟨m1, h1, f1⟩ := desc_store_frame (id * 2048#64 + Words.«rx-bufs».val) 2048#64 2#64 0#64
     Q id (id :: s) r m p e D hD
   have e1 : rd m1 Q 8 = 64#64 := by
     rw [← hsz]; apply rd_congr; intro i hi; apply f1
@@ -210,9 +210,9 @@ theorem rx_post_frame (id : Cell) (s r : List Cell) (m : Mem) (p : Cell) (e : Na
     rw [BitVec.add_assoc]
     exact record_apart Q D id _ (avail_cell i hi) hid g1 hsepD2
   have hs1 : 2 * (64#64).toNat + 4 ≤ (Q + 24#64 - AV).toNat := by simpa using hsep1
-  obtain ⟨m2, h2, f2⟩ := vq_submit_frame id Q (rd m1 (wordAddr "net-base" + 8#64) 8) 0#64 s r m1 p e
+  obtain ⟨m2, h2, f2⟩ := vq_submit_frame id Q (rd m1 Words.«net-base».val 8) 0#64 s r m1 p e
     64#64 AV e1 (by decide) (by decide) e2 hs1 hsep2
-  refine ⟨m2, rd m1 (wordAddr "net-base" + 8#64) 8, ?_, ?_⟩
+  refine ⟨m2, rd m1 Words.«net-base».val 8, ?_, ?_⟩
   · simp only [Words.«rx-post», Words.«rx-post».code]
     generalize hd : Words.«desc!» = DS at h1 ⊢
     generalize hv : Words.«vq-submit» = VS at h2 ⊢
@@ -227,10 +227,10 @@ theorem rx_post_frame (id : Cell) (s r : List Cell) (m : Mem) (p : Cell) (e : Na
 /-- The transmit queue's record as `new-vq` leaves it: 8 entries, laid out
 like the receive queue's. -/
 structure TxQueue (m : Mem) (D AV : Cell) : Prop where
-  size : rd m (wordAddr "rx-vq" + 16#64) 8 = 8#64
-  desc : rd m (wordAddr "rx-vq" + 16#64 + 16#64) 8 = D
-  avail : rd m (wordAddr "rx-vq" + 16#64 + 24#64) 8 = AV
-  gap : 40 ≤ (D - (wordAddr "rx-vq" + 16#64)).toNat ∧ (D - (wordAddr "rx-vq" + 16#64)).toNat ≤ 55
+  size : rd m Words.«tx-vq».val 8 = 8#64
+  desc : rd m (Words.«tx-vq».val + 16#64) 8 = D
+  avail : rd m (Words.«tx-vq».val + 24#64) 8 = AV
+  gap : 40 ≤ (D - Words.«tx-vq».val).toNat ∧ (D - Words.«tx-vq».val).toNat ≤ 55
   after : AV = D + 128#64
 
 /-- A byte of an 8-entry queue's record is not in descriptor 0. -/
@@ -249,11 +249,11 @@ theorem net_send_offer (k : Nat) (n : Cell) (s r : List Cell) (m : Mem) (p : Cel
       ∀ x : Cell, 16 ≤ (x - D).toNat → 20 ≤ (x - AV).toNat → 4 ≤ (x - (b + 80#64)).toNat →
         m' x = m x := by
   obtain ⟨hsz, hD, hAV, ⟨g1, g2⟩, hAD⟩ := hq
-  generalize hQ : wordAddr "rx-vq" + 16#64 = Q at hsz hD hAV g1 g2
+  generalize hQ : Words.«tx-vq».val = Q at hsz hD hAV g1 g2
   have hsepD2 : 128 ≤ (Q - D).toNat := by bv_omega
   have hsep1 : 20 ≤ (Q + 24#64 - AV).toNat := by subst hAD; bv_omega
   have hsep2 : 8 ≤ (AV - (Q + 24#64)).toNat := by subst hAD; bv_omega
-  obtain ⟨m1, h1, f1⟩ := desc_store_frame (wordAddr "tx-buf" + 8#64) (n + 12#64) 0#64 0#64
+  obtain ⟨m1, h1, f1⟩ := desc_store_frame Words.«tx-buf».val (n + 12#64) 0#64 0#64
     Q 0#64 s r m p e D hD
   have e1 : rd m1 Q 8 = 8#64 := by
     rw [← hsz]; apply rd_congr; intro i hi; apply f1
@@ -264,9 +264,9 @@ theorem net_send_offer (k : Nat) (n : Cell) (s r : List Cell) (m : Mem) (p : Cel
     rw [BitVec.add_assoc]
     exact record_apart0 Q D _ (avail_cell i hi) g1 hsepD2
   have hs1 : 2 * (8#64).toNat + 4 ≤ (Q + 24#64 - AV).toNat := by simpa using hsep1
-  obtain ⟨m2, h2, f2⟩ := vq_submit_frame 0#64 Q (rd m1 (wordAddr "net-base" + 8#64) 8) 1#64 s r m1 p e
+  obtain ⟨m2, h2, f2⟩ := vq_submit_frame 0#64 Q (rd m1 Words.«net-base».val 8) 1#64 s r m1 p e
     8#64 AV e1 (by decide) (by decide) e2 hs1 hsep2
-  refine ⟨m2, rd m1 (wordAddr "net-base" + 8#64) 8, ?_, ?_⟩
+  refine ⟨m2, rd m1 Words.«net-base».val 8, ?_, ?_⟩
   · rw [show k + 15 = k + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 by omega]
     simp only [Words.«net-send».code]
     generalize hd : Words.«desc!» = DS at h1 ⊢

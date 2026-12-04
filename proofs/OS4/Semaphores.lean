@@ -185,7 +185,7 @@ theorem release_all_run (u : Cell) (r : List Cell) (hu : u ≠ 0) : ∀ (l : Lis
 /-- RELEASE-ALL clears, of the semaphores on the chain, those this task holds,
 and nothing else: no stack item, no other memory, no outside event. -/
 theorem release_all (u : Cell) (hu : u ≠ 0) (l : List Cell) (s r : List Cell) (m : Mem) (e : Nat)
-    (hc : Chain m (rd m (wordAddr "semaphores" + 8) 8) l) (hp : l.Pairwise Apart) :
+    (hc : Chain m (rd m Words.«semaphores».val 8) l) (hp : l.Pairwise Apart) :
     Words.«release-all» ⟨s, r, m, u, e⟩ = .ok ⟨s, r, l.foldl (clear u) m, u, e⟩ := by
   obtain ⟨n, h⟩ := release_all_run u r hu l _ s m e hc hp
   apply loopThread_eq _ _ (n + 2) _ _ (by simp [outOfFuel])

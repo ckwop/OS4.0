@@ -201,8 +201,8 @@ F, and that every link cell on them, and the two variables, are apart: so no
 connection is on both lists, or twice on one. Then the connections in the pool
 are L and F together, and `(free-conn)` moves one from L to F. -/
 
-abbrev connsV : Cell := wordAddr "conns" + 8#64
-abbrev freeV : Cell := wordAddr "free-conns" + 8#64
+abbrev connsV : Cell := Words.«conns».val
+abbrev freeV : Cell := Words.«free-conns».val
 
 structure Pool (m : Mem) (L F : List Cell) : Prop where
   live : Chain m connsV L
@@ -299,9 +299,9 @@ set_option maxHeartbeats 4000000 in
 on the free one. -/
 theorem free_conn_eq (c : Cell) (L s r : List Cell) (m m2 : Mem) (u : Cell) (e e2 : Nat)
     (hh : Words.«hash-out» ⟨c :: c :: s, r, m, u, e⟩ = .ok ⟨c :: s, r, m2, u, e2⟩)
-    (hl : Chain m2 (wordAddr "conns" + 8#64) L) :
+    (hl : Chain m2 connsV L) :
     Words.«(free-conn)» ⟨c :: s, r, m, u, e⟩ = .ok ⟨s, r, freeConnM m2 c L, u, e2⟩ := by
-  have hu := unlink_eq c (wordAddr "conns" + 8#64) L (c :: s) r m2 u e2 hl
+  have hu := unlink_eq c connsV L (c :: s) r m2 u e2 hl
   simp only [Words.«(free-conn)», Words.«(free-conn)».code, thread]
   generalize Words.«hash-out» = HO at hh ⊢
   generalize Words.«unlink» = UL at hu ⊢
@@ -548,7 +548,7 @@ def newConnM (m : Mem) (x : Cell) : Mem :=
 set_option maxHeartbeats 4000000 in
 /-- `new-conn` with a recycled connection x at the head of the free list. -/
 theorem new_conn_eq (x : Cell) (s r : List Cell) (m : Mem) (u : Cell) (e : Nat)
-    (hx : rd m (wordAddr "free-conns" + 8#64) 8 = x) (hx0 : x ≠ 0) :
+    (hx : rd m freeV 8 = x) (hx0 : x ≠ 0) :
     Words.«new-conn» ⟨s, r, m, u, e⟩ = .ok ⟨x :: s, r, newConnM m x, u, e⟩ := by
   have hx0' : ¬ x = 0#64 := hx0
   rw [show Words.«new-conn» = thread (newConnCode Words.«reserve») from rfl]

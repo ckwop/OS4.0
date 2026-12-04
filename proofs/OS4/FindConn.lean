@@ -49,10 +49,10 @@ def fcFuel : List Cell → Nat
 /-- What the walk tests of connection x: its ports, its address and that it
 is not closed, as the flags `and`ed together. -/
 def matchC (m : Mem) (x ipv : Cell) : Cell :=
-  (((if rd m (x + 32#64) 8 = rd m (wordAddr "i-sport" + 8#64) 8 then 18446744073709551615#64 else 0#64) &&&
-    (if rd m (x + 16#64) 8 = rd m (wordAddr "i-dport" + 8#64) 8 then 18446744073709551615#64 else 0#64)) &&&
-    (if rd m (x + 24#64) 8 = ipv then 18446744073709551615#64 else 0#64)) &&&
-    (if rd m (x + 8#64) 8 = 0#64 then 0#64 else 18446744073709551615#64)
+  (((if rd m (x + Words.«c.rport».off) 8 = rd m Words.«i-sport».val 8 then 18446744073709551615#64 else 0#64) &&&
+    (if rd m (x + Words.«c.lport».off) 8 = rd m Words.«i-dport».val 8 then 18446744073709551615#64 else 0#64)) &&&
+    (if rd m (x + Words.«c.rip».off) 8 = ipv then 18446744073709551615#64 else 0#64)) &&&
+    (if rd m (x + Words.«c.state».off) 8 = 0#64 then 0#64 else 18446744073709551615#64)
 
 set_option maxHeartbeats 4000000 in
 /-- One connection on the chain: the walk returns it, or goes on to the next. -/
@@ -98,8 +98,8 @@ theorem find_conn_run (IP BK : Sem) (ipv : Cell) (s r : List Cell) (m : Mem) (u 
     · rw [if_neg hm0]
       exact ⟨x, rfl, Or.inr (by simp)⟩
 
-abbrev iSportV : Cell := wordAddr "i-sport" + 8#64
-abbrev iDportV : Cell := wordAddr "i-dport" + 8#64
+abbrev iSportV : Cell := Words.«i-sport».val
+abbrev iDportV : Cell := Words.«i-dport».val
 
 /-- `find-conn` returns 0 or a connection on its bucket's chain; with the
 hash table's invariant (each chain's connections are live), 0 or a live one. -/

@@ -26,8 +26,8 @@ file in seconds.
 namespace OS4.Arp
 open OS4
 
-abbrev arpCache : Cell := wordAddr "arp-cache" + 8#64
-abbrev arpNext : Cell := wordAddr "arp-next" + 8#64
+abbrev arpCache : Cell := Words.«arp-cache».val
+abbrev arpNext : Cell := Words.«arp-next».val
 
 /-- The address of entry i's MAC (its second cell). -/
 def IsMac (v : Cell) : Prop := ∃ i : Nat, i < 8 ∧ v = BitVec.ofNat 64 i * 16#64 + arpCache + 8#64

@@ -490,12 +490,16 @@ class Generator:
                 return PRIMS[w.name]
             kind = self.kernel.get(w.name)
             if w.name in KCONST and kind:
+                kname = lean_name(w.id)
                 if kind[0] == "user":
+                    self.defs.append(f"abbrev {kname}.off : Cell := {kind[1]}\n")
                     ref = f"(userAt {kind[1]})"
                     self.specs[ref] = (0, 1, 0, 0, f"(userAt_spec {kind[1]})")
                     self.foots[ref] = ([], [("user", kind[1])], [], f"(userAt_foot {kind[1]})")
                     return ref
                 v = ("kaddr", w.name, 0) if kind[0] == "addr" else ("num", kind[1])
+                kval = f'kernelAddr "{w.name}"' if kind[0] == "addr" else str(kind[1])
+                self.defs.append(f"abbrev {kname}.val : Cell := {kval}\n")
                 ref = f'(pushConst (kernelAddr "{w.name}"))' if kind[0] == "addr" else f"(pushConst {kind[1]})"
                 self.specs[ref] = (0, 1, 0, 0, "(pushConst_spec _)")
                 self.foots[ref] = ([], [v], [], f"(pushConst_foot _ {v_lean(v)} {lit_proof(v)})")
@@ -508,7 +512,9 @@ class Generator:
             raise Blocked(f"primitive {w.name}")
         if w.kind in (2, 3):
             value = w.cells[0] if w.kind == 2 else w.xt + 8
-            name = self.emit(w.id, KINDS[w.kind], f"pushConst {self.cell(value)}")
+            name = lean_name(w.id)
+            self.defs.append(f"abbrev {name}.val : Cell := {self.cell(value)}\n")
+            self.emit(w.id, KINDS[w.kind], f"pushConst {name}.val")
             self.consts.add(name)
             self.prove(name, (0, 1, 0, 0), "pushConst_spec _")
             v = self.val(value)
@@ -522,7 +528,8 @@ class Generator:
                 # `user` and `field`: the offset its body holds, as a literal
                 loops = any(op[0] in ("qdo", "loop", "ploop") or (op[0] in ("branch", "zbranch") and op[1] <= n)
                             for n, op in enumerate(insns))
-                return self.emit_thread(w.id, f"made by {self.does_owner}", loops, [("lit", w.cells[1])] + insns[1:])
+                return self.emit_thread(w.id, f"made by {self.does_owner}", loops, [("lit", w.cells[1])] + insns[1:],
+                                        offset=w.cells[1])
             name = self.emit(w.id, "DOES> child", f"doesChild {self.cell(w.xt + 8)} {code}")
             self.children[name] = (w.xt + 8, code)
             if code in self.specs:                  # push the body, then run the code
@@ -592,16 +599,18 @@ class Generator:
         self.deep = loops or deep
         return loops, insns
 
-    def emit_thread(self, ident, what, loops, insns):
+    def emit_thread(self, ident, what, loops, insns, offset=None):
         """A thread's code and word, and its Spec if its depths check out."""
         name = lean_name(ident)
         self.threads[name] = insns
+        if offset is not None:
+            self.defs.append(f"abbrev {name}.off : Cell := {offset}\n")
         parts = []
-        for op in insns:
+        for idx, op in enumerate(insns):
             if op[0] == "exit":
                 parts.append(".exit")
             elif op[0] == "lit":
-                parts.append(f".lit {self.cell(op[1])}")
+                parts.append(f".lit {name}.off" if idx == 0 and offset is not None else f".lit {self.cell(op[1])}")
             elif op[0] == "call":
                 parts.append(f".call {op[1]}")
             else:
@@ -1223,7 +1232,7 @@ def yields(gen, config, out_path, report_path):
 COLON =re.compile(r"(?:^|\s):\s+(\S+)(?:\s+\(\s([^)]*)\))?")
 COMMENT = re.compile(r"(?:^|\s)\\(?:\s.*)?$|(?:^|\s)\(\s[^)]*\)")
 NAME = re.compile(r"«[^»]*»(?:\.«[^»]*»)*")         # a Lean name, «locked».«with x» whole
-DEFINES = re.compile(r"(?:def|theorem) («[^»]*»(?:\.«[^»]*»)*)")
+DEFINES = re.compile(r"(?:def|abbrev|theorem) («[^»]*»(?:\.«[^»]*»)*)")
 
 
 def module_name(path):

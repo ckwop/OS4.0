@@ -160,19 +160,38 @@ theorem uvar_frame {code : List Ins} {off : Cell}
   ⟨fun s s' h => by rw [uvar_ok hc s s' h]; exact ⟨rfl, fun _ _ => rfl⟩,
    fun s fl h => by subst hc; rcases s with ⟨ds, rs, m, u, e⟩; simp [forth] at h⟩
 
-/-- The support misses an 8-byte user variable at off, between the cells it
+/-- Two 8-byte user-area cells do not overlap. -/
+abbrev Apart8 (a b : Cell) : Prop := a.toNat + 8 ≤ b.toNat ∨ b.toNat + 8 ≤ a.toNat
+
+/-- If `a` lies inside the 8-byte cell at `p + y` and `x`, `y` are apart
+within the address space, then `a` is outside the 8-byte cell at `p + x`. -/
+theorem apart8_sub {p a x y : Cell} (h : Apart8 x y)
+    (hx : x.toNat + 8 ≤ Words.«/user».val.toNat) (hy : y.toNat + 8 ≤ Words.«/user».val.toNat)
+    (ha : (a - (p + y)).toNat < 8) : 8 ≤ (a - (p + x)).toNat := by
+  simp only [Apart8, BitVec.toNat_ofNat] at h hx hy
+  bv_omega
+
+/-- The support misses an 8-byte user variable at off, apart from the cells it
 holds and below the end of the user area. -/
 theorem Box.supp_apart (hB : B.Ok) {off : Cell}
-    (h : (16 ≤ off.toNat ∧ off.toNat + 8 ≤ 144) ∨ (152 ≤ off.toNat ∧ off.toNat + 8 ≤ 176) ∨
-      (184 ≤ off.toNat ∧ off.toNat + 8 ≤ 344) ∨ (352 ≤ off.toNat ∧ off.toNat + 8 ≤ 360) ∨
-      (376 ≤ off.toNat ∧ off.toNat + 8 ≤ 448) ∨
-      (456 ≤ off.toNat ∧ off.toNat + 8 ≤ 512)) :
+    (h : off.toNat + 8 ≤ Words.«/user».val.toNat ∧
+      Apart8 off Words.«state».off ∧ Apart8 off Words.«#order».off ∧ Apart8 off Words.«context».off ∧
+      Apart8 off Words.«task-buffers».off ∧ Apart8 off Words.«'type».off ∧
+      Apart8 off Words.«'bye».off ∧ Apart8 off Words.«term-conn».off) :
     ∀ a, B.supp a → 8 ≤ (a - (B.p + off)).toNat := by
+  obtain ⟨hu, h1, h2, h3, h4, h5, h6, h7⟩ := h
   intro a ha
   rcases ha with h' | h'
-  · simp only [Box.userSupp] at h'
-    bv_omega
+  · rcases h' with (h' | (h' | h')) | (h' | h' | h' | h')
+    · exact apart8_sub h1 hu (by decide) h'
+    · exact apart8_sub h2 hu (by decide) h'
+    · exact apart8_sub h3 hu (by decide) h'
+    · exact apart8_sub h4 hu (by decide) h'
+    · exact apart8_sub h5 hu (by decide) h'
+    · exact apart8_sub h6 hu (by decide) h'
+    · exact apart8_sub h7 hu (by decide) h'
   · have := hB.apart a h'
+    simp only [BitVec.toNat_ofNat] at hu this
     bv_omega
 
 /-! ## The words that only read -/
@@ -247,11 +266,12 @@ Its thread is evaluated in three parts (the check, the store, the throw) and
 the parts glued, as one `simp` over the whole thread builds a proof term too
 deep for the kernel. -/
 
-theorem hld_eq (s : S) : Words.«hld» s = .ok { s with ds := (184 + s.up) :: s.ds } := by
+theorem hld_eq (s : S) : Words.«hld» s = .ok { s with ds := (Words.«hld».off + s.up) :: s.ds } := by
   rcases s with ⟨ds, rs, m, u, e⟩
   simp [forth]
 theorem numbuf_eq (s : S) :
-    Words.«numbuf» s = .ok { s with ds := (rd s.mem (176 + s.up) 8 + 256 + 256 + 520) :: s.ds } := by
+    Words.«numbuf» s = .ok { s with ds := (rd s.mem (Words.«task-buffers».off + s.up) 8 +
+      Words.«/pad».val + Words.«/tib».val + Words.«/sbuf».val) :: s.ds } := by
   rcases s with ⟨ds, rs, m, u, e⟩
   simp [forth]
 theorem plus_store_eq (a v : Cell) (t r : List Cell) (m : Mem) (u : Cell) (e : Nat) :
@@ -266,7 +286,9 @@ theorem hold_run (ds rs : List Cell) (m : Mem) (p : Cell) (e : Nat) :
 /-- The check: is `hld` less one inside `numbuf`? -/
 theorem hold_head (n : Nat) (ds rs : List Cell) (m : Mem) (p : Cell) (e : Nat) :
     run Words.«hold».code (n + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) 0 ⟨ds, rs, m, p, e⟩ =
-      if BitVec.ult (rd m (184 + p) 8 - (rd m (176 + p) 8 + 256 + 256 + 520) - 1) 128 = true
+      if BitVec.ult (rd m (Words.«hld».off + p) 8 -
+          (rd m (Words.«task-buffers».off + p) 8 + Words.«/pad».val + Words.«/tib».val + Words.«/sbuf».val) - 1)
+          Words.«/numbuf».val = true
       then run Words.«hold».code n 11 ⟨ds, rs, m, p, e⟩
       else run Words.«hold».code n 9 ⟨ds, rs, m, p, e⟩ := by
   simp [forth, ↓hld_eq, ↓numbuf_eq]
@@ -275,8 +297,8 @@ set_option simprocs false in
 /-- Inside: step `hld` down and store the character there. -/
 theorem hold_tail (n : Nat) (c : Cell) (t rs : List Cell) (m : Mem) (p : Cell) (e : Nat) :
     run Words.«hold».code (n + 1 + 1 + 1 + 1 + 1 + 1 + 1) 11 ⟨c :: t, rs, m, p, e⟩ =
-      .ok ⟨t, rs, wr (wr m (184 + p) 8 (rd m (184 + p) 8 + 18446744073709551615))
-        (rd m (184 + p) 8 + 18446744073709551615) 1 c, p, e⟩ := by
+      .ok ⟨t, rs, wr (wr m (Words.«hld».off + p) 8 (rd m (Words.«hld».off + p) 8 + 18446744073709551615))
+        (rd m (Words.«hld».off + p) 8 + 18446744073709551615) 1 c, p, e⟩ := by
   simp only [run, Words.«hold».code, List.getElem?_cons_succ, List.getElem?_cons_zero, hld_eq,
     plus_store_eq, Prim.fetch, Prim.cstore, rd_wr_same]
 
@@ -297,9 +319,11 @@ theorem hold_throw (n : Nat) (ds rs : List Cell) (m : Mem) (p : Cell) (e : Nat) 
 inside `numbuf`, and HOLD stepped it down and stored the character there. -/
 theorem hold_ok (c : Cell) (t rs : List Cell) (m : Mem) (p : Cell) (e : Nat) (s' : S)
     (h : Words.«hold» ⟨c :: t, rs, m, p, e⟩ = .ok s') :
-    (rd m (184 + p) 8 - (rd m (176 + p) 8 + 256 + 256 + 520) - 1).toNat < 128 ∧
-    s' = ⟨t, rs, wr (wr m (184 + p) 8 (rd m (184 + p) 8 + 18446744073709551615))
-      (rd m (184 + p) 8 + 18446744073709551615) 1 c, p, e⟩ := by
+    (rd m (Words.«hld».off + p) 8 -
+      (rd m (Words.«task-buffers».off + p) 8 + Words.«/pad».val + Words.«/tib».val + Words.«/sbuf».val) - 1).toNat <
+      Words.«/numbuf».val.toNat ∧
+    s' = ⟨t, rs, wr (wr m (Words.«hld».off + p) 8 (rd m (Words.«hld».off + p) 8 + 18446744073709551615))
+      (rd m (Words.«hld».off + p) 8 + 18446744073709551615) 1 c, p, e⟩ := by
   rw [hold_run, hold_head] at h
   split at h
   · rename_i hc
@@ -312,7 +336,7 @@ theorem hold_ok (c : Cell) (t rs : List Cell) (m : Mem) (p : Cell) (e : Nat) (s'
 stack is empty, so there is no character to store). -/
 theorem hold_err (ds rs : List Cell) (m : Mem) (p : Cell) (e : Nat) (fl : Fail)
     (h : Words.«hold» ⟨ds, rs, m, p, e⟩ = .error fl) :
-    fl.mem = m ∨ fl.mem = wr m (184 + p) 8 (rd m (184 + p) 8 + 18446744073709551615) := by
+    fl.mem = m ∨ fl.mem = wr m (Words.«hld».off + p) 8 (rd m (Words.«hld».off + p) 8 + 18446744073709551615) := by
   rw [hold_run, hold_head] at h
   split at h
   · rcases ds with _ | ⟨c, t⟩
@@ -362,7 +386,7 @@ include hB
 
 /-- `<#`: point `hld` at the end of `numbuf`. -/
 theorem begin_num_keeps : B.Keeps Words.«<#» := by
-  refine (thread_keeps_at (F := fun pc s => pc = 4 → ∃ t, s.ds = (B.p + 184) :: t)
+  refine (thread_keeps_at (F := fun pc s => pc = 4 → ∃ t, s.ds = (B.p + Words.«hld».off) :: t)
     (fun _ h => absurd h (by decide)) ?_).1
   simp only [Words.«<#».code, forall_getElem?_cons, forall_getElem?_nil, and_true]
   refine ⟨gk (nk (numbuf_frame _)) (fun _ _ _ _ _ _ h => absurd h (by decide)),
@@ -385,7 +409,7 @@ theorem hold_keeps : B.Keeps Words.«hold» := by
     rcases hold_err ds rs m B.p e fl h with hm | hm <;> rw [hm]
     · exact hI a ha
     · rw [wr_far _ _ _ _ (by
-        have := Box.supp_apart hB (off := 184) (by decide) a ha
+        have := Box.supp_apart hB (off := Words.«hld».off) (by decide) a ha
         rw [BitVec.add_comm]; exact this)]
       exact hI a ha
   rcases s with ⟨_ | ⟨c, t⟩, rs, m, p, e⟩
@@ -394,17 +418,17 @@ theorem hold_keeps : B.Keeps Words.«hold» := by
   subst hu
   obtain ⟨hc, rfl⟩ := hold_ok c t rs m B.p e s' h
   refine ⟨rfl, fun a ha => ?_⟩
-  have hnb : rd m (176 + B.p) 8 = rd B.m0 (B.p + 176) 8 := by
+  have hnb : rd m (Words.«task-buffers».off + B.p) 8 = rd B.m0 (B.p + Words.«task-buffers».off) 8 := by
     rw [B.rd_eq hI _ 8 fun i hi => Or.inl (Or.inr (by bv_omega)), BitVec.add_comm]
   rw [hnb] at hc
-  have hA := Box.supp_apart hB (off := 184) (by decide) a ha
+  have hA := Box.supp_apart hB (off := Words.«hld».off) (by decide) a ha
   have hbuf := hB.bufs a ha
-  generalize rd m (184 + B.p) 8 = x at hc ⊢
-  generalize rd B.m0 (B.p + 176) 8 = nb at hc hbuf
-  have h1 : wr (wr m (184 + B.p) 8 (x + 18446744073709551615)) (x + 18446744073709551615) 1 c a =
-      wr m (184 + B.p) 8 (x + 18446744073709551615) a :=
+  generalize rd m (Words.«hld».off + B.p) 8 = x at hc ⊢
+  generalize rd B.m0 (B.p + Words.«task-buffers».off) 8 = nb at hc hbuf
+  have h1 : wr (wr m (Words.«hld».off + B.p) 8 (x + 18446744073709551615)) (x + 18446744073709551615) 1 c a =
+      wr m (Words.«hld».off + B.p) 8 (x + 18446744073709551615) a :=
     wr_apply_other a 1 _ _ _ fun j hj hxa => by subst hxa; bv_omega
-  have h2 : wr m (184 + B.p) 8 (x + 18446744073709551615) a = m a :=
+  have h2 : wr m (Words.«hld».off + B.p) 8 (x + 18446744073709551615) a = m a :=
     wr_apply_other a 8 _ _ _ fun j hj hxa => by subst hxa; bv_omega
   dsimp only
   rw [h1, h2]
@@ -437,7 +461,7 @@ include htype
 
 /-- EMIT: store the character in `emitted`, then type it. -/
 theorem emit_keeps : B.Keeps Words.«emit#2» := by
-  refine (thread_keeps_at (F := fun pc s => pc = 1 → ∃ t, s.ds = (B.p + 168) :: t)
+  refine (thread_keeps_at (F := fun pc s => pc = 1 → ∃ t, s.ds = (B.p + Words.«emitted».off) :: t)
     (fun _ h => absurd h (by decide)) ?_).1
   simp only [Words.«emit#2».code, forall_getElem?_cons, forall_getElem?_nil, and_true]
   refine ⟨gk (nk (emitted_frame _)) fun s s' hu _ _ h _ => ?_,
@@ -489,7 +513,7 @@ theorem dot_paren_keeps : B.Keeps Words.«.(» :=
 /-- `."` outside a definition: STATE is 0, so it parses and types, and never
 reaches the branch that compiles (3 to 6). -/
 theorem dot_quote_keeps : B.Keeps Words.«."» := by
-  refine (thread_keeps_at (F := fun pc s => (pc = 1 → ∃ t, s.ds = (B.p + 8) :: t) ∧
+  refine (thread_keeps_at (F := fun pc s => (pc = 1 → ∃ t, s.ds = (B.p + Words.«state».off) :: t) ∧
       (pc = 2 → ∃ t, s.ds = 0 :: t) ∧ (3 ≤ pc ∧ pc ≤ 6 → False))
     (fun _ => ⟨fun h => by omega, fun h => by omega, fun h => by omega⟩) ?_).1
   simp only [Words.«."».code, forall_getElem?_cons, forall_getElem?_nil, and_true]
