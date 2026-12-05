@@ -593,6 +593,32 @@ This removes the largest trusted piece, the primitive models.
   - `sha256-block`, which is left to V8.
 - **Done when:** every primitive the model uses is proven, except the SHA-256
   pair.
+- **Status:** done for all 44 modelled data/memory/arithmetic/loop primitives
+  (`proofs/OS4/AArch64.lean`, `proofs/OS4/AsmPrims.lean`,
+  `proofs/OS4/PrimAsm.lean`, `tools/objdump2lean.py`):
+  - **ISA model** (`AArch64.lean`): formalizes the ~25 AArch64 instructions
+    used by `arch/aarch64/prims.s` (including `NZCV` flags for `cmp`/`subs`
+    and `b.eq`/`b.ne`/`b.lt`/`b.lo`/`b.hs`, verified by `bv_decide`).
+  - **Extraction** (`tools/objdump2lean.py` → `AsmPrims.lean`): disassembles
+    `build/virt/kernel.o` with `aarch64-linux-gnu-objdump -d` and lifts all 44
+    primitives into `List A64.Ins` as part of `make proofs-extract`.
+  - **Stack-in-memory refinement** (`PrimAsm.lean`): under `Rel L s a`
+    (`x20` DSP, `x22` TOS, `x21` RSP, `x23` UP, disjoint data/return stack
+    regions, and memory agreement outside both stacks), proves refinement of
+    `Machine.lean`'s `Prim.*` for all 44 primitives:
+    - stack (9): `dup`, `drop`, `swap`, `over`, `>r`, `r>`, `r@`, `depth`, `pick`;
+    - arithmetic & logic (17): `+`, `-`, `*`, `/mod` (including `divZero` and
+      floored-division sign adjustment), `um*`, `um/mod` (full 64-round
+      restoring-division loop induction plus `divZero` and `outOfRange`),
+      `and`, `or`, `xor`, `invert`, `lshift`, `rshift`, `=`, `<`, `u<`, `0=`, `0<`;
+    - memory & barriers (10): `@`, `!`, `c@`, `c!`, `l@`, `l!`, `w@`, `w!`,
+      `dmb`, `dsb`;
+    - user pointer & counted loops (5): `up@`, `(do)`, `i`, `j`, `unloop`;
+    - bulk memory loops (3): `cmove`, `cmove>`, `fill` (full byte-loop
+      inductions).
+  - **Not covered here:** inner-interpreter control flow (`lit`, `branch`,
+    `0branch`, `exit`, `execute`, `(loop)`, `(+loop)`), HAL/syscalls/`pause`,
+    and `sha256-block` / `sha256-out` (V8).
 
 ### V6: Tasks and semaphores — L
 
@@ -603,6 +629,30 @@ This removes the largest trusted piece, the primitive models.
     same semaphore.
   - **Release:** `locked` always releases, which extends the single-task proof
     in `Semaphores.lean` (`locked_releases`).
+  - **Multi-task status** (`proofs/OS4/MultiTask.lean`): proven directly on the
+    compiled `get`, `release`, `locked`, `release-all`, `claim`, `unclaim`,
+    `retire`, and `spawn` threads under arbitrary cooperative interleavings of
+    `N` tasks (`SemStep` / `SemReach`, `DictStep` / `DictReach`):
+    - **Mutual exclusion:** `sem_mutual_exclusion` (no two distinct tasks ever
+      hold the same semaphore simultaneously, across arbitrary re-entrant
+      `get`/`release`, pauses inside critical sections, and crashes) and
+      `dict_mutual_exclusion` (no two distinct tasks ever own `dict-owner`).
+    - **Cross-task `release-all` isolation:** `sem_release_all_other_untouched`
+      proves that one task crashing and running `release-all` never disturbs a
+      semaphore held by another task.
+    - **Task-pool atomicity:** `retire_push_free_tasks` and
+      `spawn_pop_free_tasks` prove that `retire` pushes a pooled task onto
+      `free-tasks` with no `pause` before `stop`, and `spawn` pops the head of
+      `free-tasks` with no `pause` before `start-with`.
+    - **Watchdog preemption window bug found & proved:**
+      `watchdog_mid_get_corrupts_sem` and
+      `watchdog_after_get_before_catch_leaks` show that a watchdog `-262`
+      between `holder` and `count` in `get` (PC 18) or between `get` and
+      `catch` in `locked` (PC 3) bypasses `locked`'s `release`; if an enclosing
+      inner `catch` (e.g. `net-loop`'s `['] frame-in catch` / `['] tcp-timers
+      catch`, `open-file`/`read-file`'s `['] lock-files catch`, or `record@`'s
+      `catch`) catches `-262` instead of letting it reach `retire`/`restarting`/
+      `reset`, `release-all` never runs and the semaphore is leaked for good.
   - **Lock discipline:** every word that sends a frame holds `tx-lock`, every
     block word holds `blocks-lock`, and `free-conn` holds `conns-lock`
     (#76–78, #109). This is checked statically over the call graph.
@@ -668,6 +718,37 @@ This removes the largest trusted piece, the primitive models.
 - **Off-path attacks:** a forged segment from an off-path attacker cannot reset
   or desynchronise a connection without guessing its sequence numbers. This is
   the counterpart of `tcp-attack`. Pool invariants are in V4.
+- **Status** (`proofs/OS4/TcpState.lean`): started.
+  - **32-bit sequence wrap-around:** `s32_spec`, `s32_add_small`, and
+    `snd_nxt_sub_una_s32` prove that under `WellFormed`, `s32 (snd-nxt - snd-una)`
+    always equals `in-flight + (if fin-sent ∧ ¬fin-acked then 1 else 0)`, even
+    across a 32-bit sequence wrap.
+  - **`WellFormed` connection invariant:** transmit counters
+    `tx-acked ≤ tx-sent ≤ tx-queued ≤ tx-acked + /tx` (8192), receive counters
+    `rx-out ≤ rx-in ≤ rx-out + /rx` (4096), `64 ≤ c.mss ≤ 1460` (`our-mss`),
+    `c.snd-wnd ≤ 65535`, `c.state ≤ 8`, and FIN-flag ordering
+    (`fin-acked → fin-sent → fin-queued`). Proven established by `open-conn`'s
+    header setup (`openHeaderM_wellFormed`) and preserved by `sendable`
+    (`sendable_bounds`, showing `0 ≤ sendable ≤ min unsent c.mss ≤ 1460`),
+    `send-data` (`send_data_wellFormed`), `acked` (`acked_wellFormed`, for any
+    32-bit `i-ack`), `unsend-fin` (`unsend_fin_wellFormed`), `data-in`
+    (`wellFormed_after_rx_ring_writes` + `wellFormed_rx_in_add`), and
+    `retransmit` (`wellFormed_retransmit_reset`).
+  - **RFC 5961 / RFC 793 off-path non-interference on `segment-in`:**
+    forged RST outside `rx-room` is an exact no-op (`segment_in_forged_rst_drop`),
+    forged RST inside `rx-room` with `i-seq ≠ rcv-nxt` only challenges and never
+    calls `release-conn` (`segment_in_forged_rst_challenge`), forged non-RST SYN
+    outside `syn-received` only challenges (`segment_in_forged_syn_challenge`),
+    out-of-window segments (`acceptable? = 0`) challenge before inspecting `i-ack`
+    (`segment_in_out_of_window`), bad/missing ACKs in `syn-received` or non-ACK
+    segments are exact no-ops (`segment_in_syn_received_bad_ack`,
+    `segment_in_no_ack`), out-of-range ACKs (`ack-ok? = 0`) challenge before
+    touching state (`segment_in_bad_ack`), and old/reordered window updates are
+    exact no-ops (`window_in_rejects_old`).
+  - **Edge case noted:** in a simultaneous close (`fin-wait-1` → `closing` via
+    `fin-in` before our FIN is ACKed), a `retransmit` calls `unsend-fin`, which
+    falls through its `fin-wait-1` check to `close-wait` and then `last-ack`,
+    skipping `time-wait` when our FIN is later ACKed.
 
 ### V8: Cryptography — XL
 

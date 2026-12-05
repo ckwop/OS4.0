@@ -9,3 +9,4 @@ OS4/Costs/
 OS4/Foots.lean
 OS4/Foots/
 OS4Virt.lean
+OS4/AsmPrims.lean

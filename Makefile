@@ -3,6 +3,7 @@
 CROSS   ?= aarch64-linux-gnu-
 AS      := $(CROSS)as
 LD      := $(CROSS)ld
+OBJDUMP := $(CROSS)objdump
 ASFLAGS := -g -I arch/aarch64
 
 ARCH          := arch/aarch64
@@ -177,7 +178,21 @@ $(GENERATED_VIRT): $(WORDS_VIRT) $(GENERATED) tools/forth2lean.py
 	  --foots $(FOOTS_LEAN) $(BUILD)/footprints-virt.txt --virt $(VIRT_ROOT)
 	@touch $@
 
-proofs-extract: $(GENERATED) $(GENERATED_VIRT)
+# The assembled AArch64 primitives (arch/aarch64/prims.s; V5): disassembled
+# directly from the bare-metal kernel object file and lifted into Lean.
+ASM_PRIMS_DUMP := $(BUILD)/kernel-virt.objdump
+ASM_PRIMS_LEAN := proofs/OS4/AsmPrims.lean
+
+$(ASM_PRIMS_DUMP): $(BUILD)/virt/kernel.o
+	@rm -f $@
+	$(OBJDUMP) -d $< > $@.tmp
+	mv $@.tmp $@
+
+$(ASM_PRIMS_LEAN): $(ASM_PRIMS_DUMP) tools/objdump2lean.py
+	@rm -f $@
+	python3 tools/objdump2lean.py $< $@
+
+proofs-extract: $(GENERATED) $(GENERATED_VIRT) $(ASM_PRIMS_LEAN)
 
 # Two modules at a time (Lake runs them in Lean's task pool, which
 # LEAN_NUM_THREADS sizes): the biggest need over a gigabyte each, and four at
@@ -186,7 +201,7 @@ proofs-extract: $(GENERATED) $(GENERATED_VIRT)
 # build instead of holding the VM (#137).
 proofs: proofs-extract
 	cd proofs && LEAN_NUM_THREADS=1 timeout 5400 lake build OS4.Foots.NetTcp
-	cd proofs && LEAN_NUM_THREADS=2 timeout 5400 lake build OS4 OS4Virt OS4.Drivers OS4.Pools OS4.Parsers OS4.IpCheck OS4.Icmp OS4.Ports OS4.Passwords OS4.FindConn OS4.NewConn OS4.Arp OS4.ConnPool OS4.LoopBounds OS4.VirtioQueue
+	cd proofs && LEAN_NUM_THREADS=2 timeout 5400 lake build OS4 OS4Virt OS4.Drivers OS4.Pools OS4.Parsers OS4.IpCheck OS4.Icmp OS4.Ports OS4.Passwords OS4.FindConn OS4.NewConn OS4.Arp OS4.ConnPool OS4.LoopBounds OS4.VirtioQueue OS4.TcpState OS4.PrimAsm OS4.MultiTask
 
 # Platform-independent tests in tests/, platform-specific ones beside them.
 test-hosted: $(HOSTED)
