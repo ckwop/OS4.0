@@ -11,9 +11,9 @@ the network and from memory: `arp-find` returns the address of an entry's
 MAC, and `arp-learn` writes an entry chosen by `arp-next`, the next in
 round robin. The generated footprints say "anywhere" for both. Here:
 `arp-find` returns 0 or the MAC of one of the 8 entries, and changes
-nothing (`arp_find_range`); and once `arp-learn` has decided to learn, it
-writes only the cache (8 entries of 16 bytes) and `arp-next`, which it keeps
-below 8, so long as it was below 8 (`arp_learn_store`).
+nothing (`arp_find_range`); and `arp-learn` (`arp_learn_ok`), for any IP and
+MAC, either ignores it or writes only the cache (8 entries of 16 bytes) and
+`arp-next`, which it keeps below 8, so long as it was below 8.
 
 Hypotheses: the cache's 128 bytes are apart from `arp-next` (`hapart`), and
 `arp-next` starts below 8 (it is 0 at boot, and only `arp-learn` stores it).
@@ -155,7 +155,7 @@ theorem arp_learn_store (BS GM AF : Sem) (ip mac : Cell) (s r : List Cell) (m : 
     (e : Nat) (v : Cell) (hF : AF ⟨ip :: ip :: mac :: s, r, m, u, e⟩ = .ok ⟨v :: ip :: mac :: s, r, m, u, e⟩)
     (hv : v = 0 ∨ IsMac v) (hn : (rd m arpNext 8).toNat < 8)
     (hapart : 128 ≤ (arpNext - arpCache).toNat ∧ 8 ≤ (arpCache - arpNext).toNat) :
-    ∃ m', run (learnCode BS GM AF Words.«arp-entry» Words.«mod») 20 12 ⟨ip :: mac :: s, r, m, u, e⟩ =
+    ∃ m', run (learnCode BS GM AF Words.«arp-entry» Words.«mod») 23 12 ⟨ip :: mac :: s, r, m, u, e⟩ =
         .ok ⟨s, r, m', u, e⟩ ∧
       (∀ a, ¬ LearnWrites a → m' a = m a) ∧ (rd m' arpNext 8).toNat < 8 := by
   have hAE : EntryOK Words.«arp-entry» := arp_entry_eq
@@ -226,10 +226,55 @@ theorem arp_learn_store (BS GM AF : Sem) (ip mac : Cell) (s r : List Cell) (m : 
 theorem arp_learn_tail (ip mac : Cell) (s r : List Cell) (m : Mem) (u : Cell) (e : Nat)
     (hn : (rd m arpNext 8).toNat < 8)
     (hapart : 128 ≤ (arpNext - arpCache).toNat ∧ 8 ≤ (arpCache - arpNext).toNat) :
-    ∃ m', run Words.«arp-learn».code 20 12 ⟨ip :: mac :: s, r, m, u, e⟩ = .ok ⟨s, r, m', u, e⟩ ∧
+    ∃ m', run Words.«arp-learn».code 23 12 ⟨ip :: mac :: s, r, m, u, e⟩ = .ok ⟨s, r, m', u, e⟩ ∧
       (∀ a, ¬ LearnWrites a → m' a = m a) ∧ (rd m' arpNext 8).toNat < 8 := by
   obtain ⟨v, hF, hv⟩ := arp_find_range ip (ip :: mac :: s) r m u e
   rw [learnCode_eq]
   exact arp_learn_store _ _ _ ip mac s r m u e v hF hv hn hapart
+
+/-- `bad-source?` only reads `my-ip` and leaves memory and stacks intact. -/
+theorem bad_source_ok (ip : Cell) (s r : List Cell) (m : Mem) (u : Cell) (e : Nat) :
+    ∃ f, Words.«bad-source?» ⟨ip :: s, r, m, u, e⟩ = .ok ⟨f :: s, r, m, u, e⟩ :=
+  ⟨_, rfl⟩
+
+/-- `group-mac?` only reads one byte at `mac` and leaves memory and stacks intact. -/
+theorem group_mac_ok (mac : Cell) (s r : List Cell) (m : Mem) (u : Cell) (e : Nat) :
+    ∃ f, Words.«group-mac?» ⟨mac :: s, r, m, u, e⟩ = .ok ⟨f :: s, r, m, u, e⟩ :=
+  ⟨_, rfl⟩
+
+/-- **Full `arp-learn`:** for any IP and MAC address, `arp-learn` ends, writes
+only the ARP cache (128 bytes) and `arp-next`, and keeps `arp-next` below 8
+(given it was below 8 and apart from the cache). -/
+theorem arp_learn_ok (ip mac : Cell) (s r : List Cell) (m : Mem) (u : Cell) (e : Nat)
+    (hn : (rd m arpNext 8).toNat < 8)
+    (hapart : 128 ≤ (arpNext - arpCache).toNat ∧ 8 ≤ (arpCache - arpNext).toNat) :
+    ∃ m', Words.«arp-learn» ⟨ip :: mac :: s, r, m, u, e⟩ = .ok ⟨s, r, m', u, e⟩ ∧
+      (∀ a, ¬ LearnWrites a → m' a = m a) ∧ (rd m' arpNext 8).toNat < 8 := by
+  let f0 : Cell := if ip = 0#64 then 18446744073709551615#64 else 0#64
+  obtain ⟨f1, hf1⟩ := bad_source_ok ip (f0 :: ip :: mac :: s) r m u e
+  obtain ⟨f2, hf2⟩ := group_mac_ok mac ((f0 ||| f1) :: ip :: mac :: s) r m u e
+  obtain ⟨v, hF, hv⟩ := arp_find_range ip (ip :: mac :: s) r m u e
+  rw [show Words.«arp-learn» = thread Words.«arp-learn».code from rfl]
+  unfold thread
+  rw [show Words.«arp-learn».code.length = 23 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 from rfl]
+  rw [learnCode_eq]
+  generalize Words.«bad-source?» = BS at hf1 ⊢
+  generalize Words.«group-mac?» = GM at hf2 ⊢
+  generalize Words.«arp-find» = AF at hF ⊢
+  have hstep : ∀ n, run (learnCode BS GM AF Words.«arp-entry» Words.«mod»)
+      (n + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1) 0 ⟨ip :: mac :: s, r, m, u, e⟩ =
+      if (f0 ||| f1) ||| f2 = 0#64 then
+        run (learnCode BS GM AF Words.«arp-entry» Words.«mod») n 12 ⟨ip :: mac :: s, r, m, u, e⟩
+      else
+        run (learnCode BS GM AF Words.«arp-entry» Words.«mod») n 10 ⟨ip :: mac :: s, r, m, u, e⟩ := by
+    intro n
+    simp [forth, learnCode, f0, hf1, hf2]
+  rw [hstep 23]
+  by_cases hskip : (f0 ||| f1) ||| f2 = 0#64
+  · rw [if_pos hskip]
+    exact arp_learn_store BS GM AF ip mac s r m u e v hF hv hn hapart
+  · rw [if_neg hskip]
+    refine ⟨m, ?_, fun _ _ => rfl, hn⟩
+    simp [forth, learnCode]
 
 end OS4.Arp
