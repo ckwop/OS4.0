@@ -12,18 +12,18 @@ vector udp-in                                              \ udp-ports: none in 
 \ Loops that do not pause, so are not counted: each runs in no steps in the
 \ proofs. Each line says what bounds it, not yet proven in the counted
 \ semantics (where a bound is proven in the plain one, the line names it).
-uncounted arp-find          \ #arp (8) rounds
-uncounted port-slot         \ #listeners (8) rounds
-uncounted sum16             \ a round per two bytes summed: at most a frame
-uncounted last-task         \ a round per task in the ring
-uncounted fold              \ each round shrinks the sum below 2^49: at most 4
-uncounted cstr>u            \ hosted driver: a round per digit of a port number argument
-uncounted (segment-out)     \ copies the segment a byte a round: at most the MSS
-uncounted siphash           \ a round per 8 bytes hashed: a connection's addresses and ports
+uncounted arp-find          \ #arp (8) rounds (Arp.lean, arp_find_range)
+uncounted port-slot         \ #listeners (8) rounds (LoopBounds.lean, port_slot_ends)
+uncounted sum16             \ a round per two bytes summed: at most a frame (LoopBounds.lean, sum16_ends)
+uncounted last-task         \ a round per task in the ring (LoopBounds.lean, last_task_ends)
+uncounted fold              \ at most 4 rounds for any 64-bit value (LoopBounds.lean, fold_ends)
+uncounted cstr>u            \ hosted driver: a round per byte before NUL (LoopBounds.lean, cstr_to_u_ends)
+uncounted (segment-out)     \ guarded by our-mss (1460), a byte a round (LoopBounds.lean, segment_out_guard, segment_out_loop_ends)
+uncounted siphash           \ u/8 word rounds + u%8 tail rounds (LoopBounds.lean, siphash_word_loop, siphash_tail_loop)
 uncounted hash-out          \ a round per connection in its hash bucket (Pools.lean, hash_out_eq)
 uncounted unlink            \ a round per connection in the list (Pools.lean, unlink_eq)
-uncounted options-mss       \ each round moves on at least a byte of options: at most 40
-uncounted data-in           \ copies a segment's data a byte a round: under a frame
-uncounted find-conn         \ a round per connection in the segment's hash bucket
-uncounted enqueue           \ a round per connection already waiting to be accepted
-uncounted udp-slot-of       \ #udp-ports (16) rounds
+uncounted options-mss       \ at most hlen-20 <= 40 rounds (LoopBounds.lean, options_mss_ends)
+uncounted data-in           \ copies a segment's data a byte a round (ConnPool.lean, data_in_loop_writes)
+uncounted find-conn         \ a round per connection in the segment's hash bucket (FindConn.lean, find_conn_live)
+uncounted enqueue           \ a round per connection already waiting to be accepted (LoopBounds.lean, enqueue_loop)
+uncounted udp-slot-of       \ #udp-ports (16) rounds (LoopBounds.lean, udp_slot_of_ends)

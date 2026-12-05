@@ -524,11 +524,10 @@ through `eth`, `arp`, `ip`, `icmp`, `udp`, `tcp` and `telnet` (#65–73).
     - H-parse: ARP's learning writes the cache through an index read from
       memory (`arp-next`), and an address `arp-find` returns. Proven
       (`proofs/OS4/Arp.lean`): `arp-find` returns 0 or the MAC of one of
-      the 8 entries and changes nothing (`arp_find_range`); once
-      `arp-learn` has decided to learn, it writes only the cache and
-      `arp-next`, which it keeps below 8 (`arp_learn_tail`), given the cache
-      apart from `arp-next`. Left: its first steps (the checks before it
-      learns), which only read.
+      the 8 entries and changes nothing (`arp_find_range`); `arp-learn`
+      (`arp_learn_ok`), for any IP and MAC, either ignores it or writes only
+      the cache and `arp-next`, which it keeps below 8, given the cache
+      apart from `arp-next`.
       `arp-reply`'s generated footprint is already bounded.
       `tcp-in`'s handling (`segment-in`, `data-in`) writes connection
       records found through the hash table, so its footprint rests on the
@@ -540,31 +539,40 @@ through `eth`, `arp`, `ip`, `icmp`, `udp`, `tcp` and `telnet` (#65–73).
       connection first on its chain, leaving the rest (`hash_in_chain`), so
       a live connection keeps it (`hash_in_live`); after `hash-out` and
       `free-conn` the chain and the live list both lose it, and the chain
-      still holds only live ones (`hash_out_live`). Left: chaining these
-      along `open-conn` and the free paths, with the records' cells apart.
-      Telnet works on a
-      connection's receive ring, through masked offsets.
+      still holds only live ones (`hash_out_live`). Chained through
+      `open-conn` (`ConnPool.lean`, `open_conn_pool_hash`: `Pool` and
+      bucket liveness hold for `x :: L` and `x :: H` after header setup and
+      `hash-in`), and `data-in`'s copy loop writes only inside the
+      connection's 4096-byte receive ring `c.rx` (`data_in_loop_writes`,
+      `inRxRing_in_conn`).
+      Telnet works on a connection's receive ring, through masked offsets.
     - H-pool: `new-conn` when it reserves a new connection is proven
       (`NewConn.lean`, `new_conn_reserve_pool`: the record joins the live
       list, the free list unchanged), taking `reserve`'s result as fresh and
-      apart from the pool; the records
-      apart from each other and from the hash cells (stated as hypotheses
-      of the pool steps); and the paths to `free-conn` (`release-conn`, the
-      timers, `close-connection`) shown to pass a live connection. Stated
-      and read against the code (2026-11-10), not yet proven: a connection
-      is freed only by `close-connection` finding it closed, or by
-      `release-conn` closing it after the application has closed it (or it
-      never reached one, in the handshake); `release-conn` on a closed one
-      is proven to do nothing; the listeners' queues hold only connections
-      on a port someone listens on (port 0 never, proven for
-      `listener-of`).
-    - H-steps: the remaining listed loops each need a bound from the code
-      above them (a frame's length, a table's size, an acyclic bucket),
-      or to pause. Proven in the plain semantics, not yet in the counted
-      one: `unlink` and `hash-out` end on any list that ends (`unlink_eq`,
-      `hash_out_eq`).
-    - H-queue: needs the kernel's `dp` and `dict-owner` cells stated apart
-      from the dictionary (a small trusted hypothesis), then `new-vq`.
+      apart from the pool; the records apart from each other and from the
+      hash cells (stated as hypotheses of the pool steps); and the free
+      paths (`ConnPool.lean`, `release_conn_step`, `close_connection_step`,
+      `close_connection_open_timed`, with `Ports.lean`'s
+      `release_conn_closed`): `release-conn` leaves a closed connection
+      untouched, and frees a non-closed one if and only if it was
+      `syn-received` or already had `app-closed` set; `(close-connection)`
+      frees a connection if and only if `c.state = closed`. The listeners'
+      queues hold only connections on a port someone listens on (port 0
+      never, proven for `listener-of`).
+    - H-steps: all 15 uncounted loops in `proofs/yields.txt` now have
+      termination and explicit step bounds proven in the plain semantics:
+      `arp-find` (`Arp.lean`), `unlink` and `hash-out` (`Pools.lean`),
+      `find-conn` (`FindConn.lean`), `data-in` (`ConnPool.lean`), and the
+      other 10 (`fold`, `port-slot`, `udp-slot-of`, `sum16`, `options-mss`,
+      `enqueue`, `last-task`, `cstr>u`, `siphash`, `(segment-out)`) in
+      `LoopBounds.lean`. Still left for TD-32: carrying those bounds into
+      the counted semantics (`Yield.lean`) and counting bare-metal drivers.
+    - H-queue: proven (`VirtioQueue.lean`, `new_vq_ok`, `new_vq_rx_queue`,
+      `new_vq_tx_queue`): under `DictApart` (the kernel's `dp`,
+      `dict-owner`, and `'dict-end` cells apart from each other and from
+      the dictionary region), `new-vq` establishes `RxQueue` (for `n = 64`)
+      and `TxQueue` (for `n = 8`). Left: showing nothing overwrites the
+      queue records afterwards.
     - H-device: a device reset after a timeout (TD-36, the user's call).
     - H-model: V5 (the primitives against the assembly).
 
