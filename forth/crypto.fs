@@ -167,3 +167,23 @@ create pw-check 32 allot
   pw-check r> pw.hash 32 bytes-differ 0= ;
 : password?  ( addr len pw -- flag )  \ the password matches the hash
   ['] (password?) hash-lock locked ;
+
+\ ---- Shared failed-login budget (TD-42, DECISIONS.md #154): one GCRA token
+\ bucket shared by every login (admin REPL and apps). Allows a burst of
+\ LOGIN-BURST-MS / LOGIN-COST-MS failures, then one per LOGIN-COST-MS, plus a
+\ short delay (LOGIN-DELAY-MS) after each wrong password.
+
+variable login-next             \ virtual schedule: earliest time the next failure is free
+variable login-burst-ms   60000 login-burst-ms !   \ 10 failures in a burst
+variable login-cost-ms     6000 login-cost-ms !    \ 1 replenished every 6 s (10/min)
+variable login-delay-ms    1000 login-delay-ms !   \ pause after each wrong password
+
+: login-reset  ( -- )  0 login-next ! ;
+: login-allowed?  ( -- flag )  \ true if another login attempt is within the shared budget
+  login-next @ dup 0= swap expired? or if  counter login-next !  then
+  login-next @  login-burst-ms @ deadline -  0< ;
+: login-spend  ( -- )  \ charge one failed login against the shared budget
+  login-next @ dup 0= swap expired? or if  counter login-next !  then
+  login-cost-ms @ deadline counter -  login-next +! ;
+: login-fail  ( -- )  \ record a failed login and pause briefly
+  login-spend  login-delay-ms @ ms ;

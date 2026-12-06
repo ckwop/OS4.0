@@ -1,0 +1,10 @@
+\ Shared failed-login budget (TD-42): burst, exhaustion, refill, and delay
+login-reset
+1000 login-burst-ms !  400 login-cost-ms !  50 login-delay-ms !
+login-allowed? .
+login-spend login-allowed? .
+login-spend login-allowed? .
+login-spend login-allowed? .
+500 ms  login-allowed? .
+login-reset
+counter  login-fail  counter swap -  counter-hz 1000 / /  40 < 0= .

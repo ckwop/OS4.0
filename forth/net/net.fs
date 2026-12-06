@@ -16,6 +16,7 @@ variable net-errors             \ frames or timer rounds that threw
 : net-loop  ( -- )
   begin
     ['] tcp-timers catch if  1 net-errors +!  then
+    ['] dhcp-timers catch if  1 net-errors +!  then
     rx-frame net-poll ?dup if
       ['] frame-in catch if  drop 1 net-errors +!  then  pause
     else  10 ms  then

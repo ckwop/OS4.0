@@ -6,3 +6,6 @@ name = "OS4"
 
 [[lean_lib]]
 name = "OS4Virt"
+
+[[lean_lib]]
+name = "OS4Ec2"

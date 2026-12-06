@@ -43,12 +43,15 @@ semaphore admin-pw-lock         \ one SET-ADMIN-PASSWORD at a time: NEW-PW is sh
 : set-admin-password  ( -- )  \ asks for it twice, without echo, and stores its hash
   ['] (set-admin-password) admin-pw-lock locked ;
 
-: login?  ( -- flag )  \ three tries at the admin password
+: login?  ( -- flag )  \ three tries at the admin password, under the shared failed-login budget
   3 0 do
+    login-allowed? 0= if
+      ." Too many failed logins: try again later." cr  false unloop exit
+    then
     ." Password: " read-secret admin-pw password?  forget-secret
     if true unloop exit then
     eof @ if false unloop exit then
-    2000 ms  ." Wrong password." cr
+    login-fail  ." Wrong password." cr
   loop false ;
 
 \ ---- Sessions

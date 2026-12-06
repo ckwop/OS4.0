@@ -165,10 +165,14 @@ boot_files:
 	bootfile "hal/linux-net.fs"
 	bootfile "hal/linux-rng.fs"
 .else
+.ifdef EC2
+	bootfile "hal/ec2-stubs.fs"
+.else
 	bootfile "hal/virtio.fs"
 	bootfile "hal/virtio-blk.fs"
 	bootfile "hal/virtio-net.fs"
 	bootfile "hal/virtio-rng.fs"
+.endif
 .endif
 	bootfile "forth/blocks.fs"
 	bootfile "forth/errors.fs"
@@ -181,6 +185,7 @@ boot_files:
 	bootfile "forth/net/ip.fs"
 	bootfile "forth/net/icmp.fs"
 	bootfile "forth/net/udp.fs"
+	bootfile "forth/net/dhcp.fs"
 	bootfile "forth/net/tcp.fs"
 	bootfile "forth/net/telnet.fs"
 	bootfile "forth/net/net.fs"

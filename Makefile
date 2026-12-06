@@ -64,7 +64,7 @@ TESTS   := python3 tools/run-tests.py --disks /tmp/os4-test-disks --setup "$(TES
 TEST_HOSTED = --cmd "$(CONSOLE) $(call HOSTED_CMD,{disk}$(comma){appdisk},{port} {peerport})"
 TEST_VIRT   = --cmd "$(CONSOLE) $(call VIRT_CMD,{disk},$(NET_TEST),{appdisk})"
 
-.PHONY: all build image data app run run-hosted run-tap proofs proofs-extract test test-hosted test-virt test-app check-course ping-check tcp-check clean FORCE
+.PHONY: all build build-ec2 image image-ec2 data app run run-hosted run-ec2-qemu run-tap proofs proofs-extract test test-hosted test-virt test-app check-course ping-check tcp-check clean FORCE
 
 all: build
 
@@ -78,6 +78,10 @@ $(BUILD)/virt/kernel.o: $(ARCH)/kernel.s $(KERNEL_DEPS)
 	@mkdir -p $(@D)
 	$(AS) $(ASFLAGS) -o $@ $<
 
+$(BUILD)/ec2/kernel.o: $(ARCH)/kernel.s $(KERNEL_DEPS)
+	@mkdir -p $(@D)
+	$(AS) $(ASFLAGS) --defsym EC2=1 -o $@ $<
+
 $(BUILD)/%.o: $(ARCH)/%.s $(ARCH)/macros.s
 	@mkdir -p $(@D)
 	$(AS) $(ASFLAGS) -o $@ $<
@@ -87,6 +91,32 @@ $(HOSTED): $(BUILD)/hosted/kernel.o $(BUILD)/linux.o
 
 $(KERNEL_ELF): $(BUILD)/virt/kernel.o $(BUILD)/virt.o $(BUILD)/vectors.o $(ARCH)/virt.ld
 	$(LD) -T $(ARCH)/virt.ld -static -z max-page-size=0x1000 --no-warn-rwx-segments -o $@ $(filter %.o,$^)
+
+# EC2 / Graviton bare metal (milestone 12): GICv3, ACPI SPCR/MADT/GTDT/FADT, dynamic MMIO.
+KERNEL_EC2 := $(BUILD)/kernel-ec2.elf
+BOOT_EC2   := $(BUILD)/boot-ec2.img
+EC2_CMD    := qemu-system-aarch64 -machine virt,gic-version=3 -cpu neoverse-n1 -m 1G -nographic -nic none \
+              -bios $(UEFI_FIRMWARE) \
+              -drive file=$(BOOT_EC2),format=raw,if=virtio,readonly=on
+
+build-ec2: $(KERNEL_EC2)
+
+$(KERNEL_EC2): $(BUILD)/ec2/kernel.o $(BUILD)/ec2.o $(BUILD)/vectors.o $(ARCH)/virt.ld
+	$(LD) -T $(ARCH)/virt.ld -static -z max-page-size=0x1000 --no-warn-rwx-segments -o $@ $(filter %.o,$^)
+
+image-ec2: $(BOOT_EC2)
+
+$(BOOT_EC2): $(KERNEL_EC2) $(ARCH)/limine.conf
+	rm -f $@
+	truncate -s 64M $@
+	mkfs.fat -F 32 -n OS40BOOT $@ >/dev/null
+	mmd -i $@ ::/EFI ::/EFI/BOOT ::/boot
+	mcopy -i $@ $(LIMINE_DIR)/BOOTAA64.EFI ::/EFI/BOOT/
+	mcopy -i $@ $(ARCH)/limine.conf ::/boot/
+	mcopy -i $@ $(KERNEL_EC2) ::/boot/kernel.elf
+
+run-ec2-qemu: $(BOOT_EC2)
+	@$(EC2_CMD)
 
 # FAT boot disk: Limine as the UEFI removable-media loader, its config, the kernel.
 image: $(BOOT_IMG)
@@ -192,7 +222,24 @@ $(ASM_PRIMS_LEAN): $(ASM_PRIMS_DUMP) tools/objdump2lean.py
 	@rm -f $@
 	python3 tools/objdump2lean.py $< $@
 
-proofs-extract: $(GENERATED) $(GENERATED_VIRT) $(ASM_PRIMS_LEAN)
+# The EC2 bare-metal build's drivers (hal/acpi, pcie, nvme, ena, ec2-*):
+# dumped over the serial console from QEMU neoverse-n1 GICv3 under OS4Ec2.
+WORDS_EC2 := $(BUILD)/words-ec2.txt
+EC2_ROOT := proofs/OS4Ec2.lean
+GENERATED_EC2 := $(BUILD)/proofs-generated-ec2
+
+$(WORDS_EC2): $(BOOT_EC2) tools/dump-words.fs tools/dump-virt.fs
+	@rm -f $@
+	cat tools/dump-virt.fs tools/dump-words.fs | $(CONSOLE) $(EC2_CMD) | grep '^@@ ' > $@.tmp
+	mv $@.tmp $@
+
+$(GENERATED_EC2): $(WORDS_EC2) $(GENERATED) tools/forth2lean.py
+	@rm -f $@ $(EC2_ROOT)
+	python3 tools/forth2lean.py $(WORDS_EC2) $(WORDS_LEAN) --specs $(SPECS_LEAN) --findings $(BUILD)/proof-findings-ec2.txt \
+	  --foots $(FOOTS_LEAN) $(BUILD)/footprints-ec2.txt --ec2 $(EC2_ROOT)
+	@touch $@
+
+proofs-extract: $(GENERATED) $(GENERATED_VIRT) $(GENERATED_EC2) $(ASM_PRIMS_LEAN)
 
 # Two modules at a time (Lake runs them in Lean's task pool, which
 # LEAN_NUM_THREADS sizes): the biggest need over a gigabyte each, and four at
@@ -201,7 +248,7 @@ proofs-extract: $(GENERATED) $(GENERATED_VIRT) $(ASM_PRIMS_LEAN)
 # build instead of holding the VM (#137).
 proofs: proofs-extract
 	cd proofs && LEAN_NUM_THREADS=1 timeout 5400 lake build OS4.Foots.NetTcp
-	cd proofs && LEAN_NUM_THREADS=2 timeout 5400 lake build OS4 OS4Virt OS4.Drivers OS4.Pools OS4.Parsers OS4.IpCheck OS4.Icmp OS4.Ports OS4.Passwords OS4.FindConn OS4.NewConn OS4.Arp OS4.ConnPool OS4.LoopBounds OS4.VirtioQueue OS4.TcpState OS4.PrimAsm OS4.MultiTask
+	cd proofs && LEAN_NUM_THREADS=2 timeout 5400 lake build OS4 OS4Virt OS4Ec2 OS4.Drivers OS4.Pools OS4.Parsers OS4.IpCheck OS4.Icmp OS4.Ports OS4.Passwords OS4.AuthBudget OS4.Dhcp OS4.Ec2Boot OS4.FindConn OS4.NewConn OS4.Arp OS4.ConnPool OS4.LoopBounds OS4.VirtioQueue OS4.TcpState OS4.PrimAsm OS4.MultiTask
 
 # Platform-independent tests in tests/, platform-specific ones beside them.
 test-hosted: $(HOSTED)

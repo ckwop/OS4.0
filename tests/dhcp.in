@@ -1,0 +1,6 @@
+\ DHCPv4 client (TD-18): acquire a lease from netpeer.py dhcp, ignoring hostile replies
+dhcp .
+.net
+netmask @ .ip
+dhcp-lease @ .
+ip 10.0.2.2 ping

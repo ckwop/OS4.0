@@ -134,10 +134,12 @@ class Peer:
         self.sock.bind(("127.0.0.1", port))
         self.os_addr = ("127.0.0.1", os_port)
         self.os_mac = None
+        self.os_ip = OS_IP
         self.arp_replies = queue.Queue()
         self.echo_replies = queue.Queue()
         self.udp_replies = queue.Queue()
         self.unreachables = queue.Queue()
+        self.dhcp_requests = queue.Queue()
         self.tcp_queues = {}            # our TCP port -> queue of (packet, segment)
         self.ident = 0x7E57
         self.misaddressed = 0           # IP packets for us sent to some other MAC
@@ -149,7 +151,7 @@ class Peer:
 
     def send_ip(self, protocol, payload):
         header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(payload), 1, 0, 64,
-                             protocol, 0, PEER_IP, OS_IP)
+                             protocol, 0, PEER_IP, self.os_ip)
         header = header[:10] + struct.pack("!H", checksum(header)) + header[12:]
         self.send(self.os_mac, ETH_IP, header + payload)
 
@@ -187,6 +189,11 @@ class Peer:
             ihl = (body[0] & 15) * 4
             total = struct.unpack("!H", body[2:4])[0]
             protocol, dst = body[9], body[16:20]
+            if dst == b"\xff\xff\xff\xff" and protocol == 17 and len(body) >= ihl + 8:
+                packet, message = body[:total], body[ihl:total]
+                if struct.unpack("!H", message[2:4])[0] == 67:
+                    self.dhcp_requests.put((src, packet, ihl, message))
+                    return
             if dst != PEER_IP:
                 self.strays.append(bytes(dst))
                 return
@@ -662,6 +669,64 @@ class Peer:
             if c is not None:
                 problems(name, c)
         print("peer: done", flush=True)
+
+    def dhcp_reply(self, xid, chaddr, yiaddr, msg_type, options=b"", magic=b"\x63\x82\x53\x63"):
+        hdr = struct.pack("!BBBBIHH4s4s4s4s16s192s",
+                          2, 1, 6, 0, xid, 0, 0x8000,
+                          bytes(4), yiaddr, PEER_IP, bytes(4),
+                          chaddr + bytes(10), bytes(192))
+        opts = bytes([53, 1, msg_type]) + options + b"\xff"
+        return hdr + magic + opts
+
+    def send_dhcp(self, payload):
+        udp = self.udp_segment(67, 68, payload, src=PEER_IP, dst=b"\xff\xff\xff\xff")
+        self.send(BROADCAST, ETH_IP, ip_packet(udp, protocol=17, src=PEER_IP, dst=b"\xff\xff\xff\xff"))
+
+    def script_dhcp(self):
+        try:
+            src, packet, ihl, message = self.dhcp_requests.get(timeout=20)
+        except queue.Empty:
+            print("peer: no DHCPDISCOVER", flush=True)
+            return
+        self.os_mac = src
+        dhcp = message[8:]
+        xid = struct.unpack("!I", dhcp[4:8])[0]
+        ok = (not checksum(packet[:ihl]) and packet[12:16] == bytes(4) and
+              len(dhcp) >= 244 and dhcp[0] == 1 and dhcp[236:240] == b"\x63\x82\x53\x63" and
+              dhcp[240:243] == b"\x35\x01\x01")
+        print(f"peer: DHCPDISCOVER: {'ok' if ok else 'bad'}", flush=True)
+
+        # Hostile replies: truncated, bad xid, bad magic, overrun option, invalid yiaddr 0.0.0.0
+        self.send_dhcp(b"\x02" * 100)
+        self.send_dhcp(self.dhcp_reply(xid ^ 1, src, bytes([10, 0, 2, 99]), 2))
+        self.send_dhcp(self.dhcp_reply(xid, src, bytes([10, 0, 2, 99]), 2, magic=b"\x00\x00\x00\x00"))
+        self.send_dhcp(self.dhcp_reply(xid, src, bytes([10, 0, 2, 99]), 2, options=b"\x01\xff\xaa"))
+        self.send_dhcp(self.dhcp_reply(xid, src, bytes(4), 2))
+        time.sleep(0.3)
+
+        # Valid OFFER for 10.0.2.42
+        leased = bytes([10, 0, 2, 42])
+        self.os_ip = leased
+        opts = (b"\x01\x04" + bytes([255, 255, 255, 0]) +
+                b"\x03\x04" + PEER_IP +
+                b"\x36\x04" + PEER_IP +
+                b"\x33\x04" + struct.pack("!I", 120))
+        self.send_dhcp(self.dhcp_reply(xid, src, leased, 2, options=opts))
+
+        try:
+            _, packet, ihl, message = self.dhcp_requests.get(timeout=10)
+        except queue.Empty:
+            print("peer: no DHCPREQUEST", flush=True)
+            return
+        dhcp = message[8:]
+        req_ok = (len(dhcp) >= 250 and dhcp[0] == 1 and
+                  struct.unpack("!I", dhcp[4:8])[0] == xid and
+                  dhcp[240:243] == b"\x35\x01\x03" and
+                  (b"\x32\x04" + leased) in dhcp[240:])
+        print(f"peer: DHCPREQUEST: {'ok' if req_ok else 'bad'}", flush=True)
+
+        self.send_dhcp(self.dhcp_reply(xid, src, leased, 5, options=opts))
+        print("peer: DHCPACK sent", flush=True)
 
     def script_ping(self):
         deadline = time.time() + 20
@@ -1240,7 +1305,7 @@ def main():
     p.add_argument("--port", type=int, required=True)
     p.add_argument("--os-port", type=int, required=True)
     p.add_argument("script", choices=["ping", "udp", "tcp", "tcp-attack", "repl", "hostile", "soak",
-                                      "connect", "players"])
+                                      "dhcp", "connect", "players"])
     p.add_argument("args", nargs="*", help="the script's arguments")
     args = p.parse_args()
     peer = Peer(args.port, args.os_port)

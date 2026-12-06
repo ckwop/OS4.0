@@ -52,6 +52,9 @@ Abstractions, which the proofs inherit:
   takes the fact as an instance argument.
 * `>phys` (bare metal) gives a fixed but unknown function of its input
   (`physOf`): the translation the MMU does, which the model leaves out.
+* `map-mmio` and `map-ram` (EC2 bare metal) give a fixed but unknown function
+  of `(phys, size)` (`mapMmioOf`): MMU page-table updates live outside the
+  Forth memory model.
 * TYPE, KEY, KEY? and BYE, which run what their task's vector holds, have the
   effect every word a vector may hold has (`Vectored`, in `OS4.Runners`),
   taken as an instance argument in the same way.
@@ -392,6 +395,13 @@ opaque physOf : Cell → Cell
 /-- `>phys` ( addr -- paddr ). -/
 @[forth] def phys : Sem
   | ⟨a :: s, r, m, u, e⟩ => .ok ⟨physOf a :: s, r, m, u, e⟩
+  | s => s.fail .underflow
+
+/-- Physical-to-virtual MMIO/ACPI mapping (`map-mmio`, `map-ram` on EC2). -/
+opaque mapMmioOf : Cell → Cell → Cell
+/-- `map-mmio` / `map-ram` ( phys size -- virt ). -/
+@[forth] def mapMmio : Sem
+  | ⟨sz :: p :: s, r, m, u, e⟩ => .ok ⟨mapMmioOf p sz :: s, r, m, u, e⟩
   | s => s.fail .underflow
 
 /-- SHA-256's compression and output: pure functions of memory, unknown here. -/

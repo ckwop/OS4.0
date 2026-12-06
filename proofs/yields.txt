@@ -7,7 +7,7 @@ root serve-door
 \ that the tables hold no other xts. An app that binds a UDP port or adds a
 \ protocol adds to them, so proves its own handlers.
 vector ip-in    icmp-in tcp-in udp-in no-protocol 2drop    \ ip-handlers, 'no-protocol
-vector udp-in                                              \ udp-ports: none in the base
+vector udp-in   dhcp-in                                    \ udp-ports: DHCP client on port 68
 
 \ Loops that do not pause, so are not counted: each runs in no steps in the
 \ proofs. Each line says what bounds it, not yet proven in the counted
@@ -27,3 +27,4 @@ uncounted data-in           \ copies a segment's data a byte a round (ConnPool.l
 uncounted find-conn         \ a round per connection in the segment's hash bucket (FindConn.lean, find_conn_live)
 uncounted enqueue           \ a round per connection already waiting to be accepted (LoopBounds.lean, enqueue_loop)
 uncounted udp-slot-of       \ #udp-ports (16) rounds (LoopBounds.lean, udp_slot_of_ends)
+uncounted dhcp-parse-opts   \ at most len - 240 rounds (Dhcp.lean, dhcp_parse_opts_ends)

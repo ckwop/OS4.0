@@ -271,12 +271,15 @@ peer: sandbox A| : sq dup * ; : ?</pre>
   <h2>Logging in</h2>
   <div class="cols">
     <div>
-      <pre class="code" data-src="forth/net/repl.fs" data-step="1">: <span class="w">login?</span>  ( -- flag )  <span class="c">\ three tries at the admin password</span>
+      <pre class="code" data-src="forth/net/repl.fs" data-step="1">: <span class="w">login?</span>  ( -- flag )  <span class="c">\ three tries at the admin password, under the shared failed-login budget</span>
   3 0 do
+    login-allowed? 0= if
+      ." Too many failed logins: try again later." cr  false unloop exit
+    then
     ." Password: " read-secret admin-pw password?  forget-secret
     if true unloop exit then
     eof @ if false unloop exit then
-    2000 ms  ." Wrong password." cr
+    login-fail  ." Wrong password." cr
   loop false ;</pre>
       <div class="src"><a href="../../forth/net/repl.fs" data-ref="forth/net/repl.fs:login?">forth/net/repl.fs › login?</a></div>
     </div>

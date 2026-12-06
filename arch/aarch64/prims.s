@@ -356,6 +356,33 @@ pause_end:
 	defcode	">phys", w_tophys		// ( addr -- paddr ) the address a device must use for DMA
 	VIRT_TO_PHYS TOS, x0
 	NEXT
+.ifdef EC2
+	defcode	"map-mmio", w_mapmmio		// ( phys size -- virt ) map physical MMIO as Device-nGnRE
+	mov	x1, TOS
+	ldr	x0, [DSP], #8
+	bl	map_mmio_sub
+	mov	TOS, x0
+	NEXT
+
+	defcode	"map-ram", w_mapram		// ( phys size -- virt ) map physical RAM (e.g. ACPI) as cacheable
+	mov	x1, TOS
+	ldr	x0, [DSP], #8
+	bl	map_ram_sub
+	mov	TOS, x0
+	NEXT
+
+	defcode	"rsdp@", w_rsdpfetch		// ( -- addr ) HHDM-mapped ACPI RSDP address, or 0
+	ldr	x0, =rsdp_val
+	ldr	x0, [x0]
+	PUSH	x0
+	NEXT
+
+	defcode	"hhdm@", w_hhdmfetch		// ( -- addr ) Limine HHDM offset
+	ldr	x0, =hhdm_val
+	ldr	x0, [x0]
+	PUSH	x0
+	NEXT
+.endif
 .endif
 
 // ---- Counted loops. Loop parameters on the return stack: index on top, then limit.

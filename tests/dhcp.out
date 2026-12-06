@@ -1,0 +1,14 @@
+OS 4.0
+\ DHCPv4 client (TD-18): acquire a lease from netpeer.py dhcp, ignoring hostile replies  ok
+dhcp . -1  ok
+.net ip 10.0.2.42 mac 52:54:00:12:34:56 gateway 10.0.2.2 ok
+netmask @ .ip 255.255.255.0 ok
+dhcp-lease @ . 120  ok
+ip 10.0.2.2 ping reply 1 from 10.0.2.2
+reply 2 from 10.0.2.2
+reply 3 from 10.0.2.2
+ ok
+--- peer ---
+peer: DHCPDISCOVER: ok
+peer: DHCPREQUEST: ok
+peer: DHCPACK sent
