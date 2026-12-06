@@ -1277,4 +1277,290 @@ theorem segment_in_bad_ack (c : Cell) (s r : List Cell) (m : Mem) (up : Cell) (e
   simp [forth, hif, haccS, hao, hrst', hsyn', hacc, hnsyn', hack', hbad, flag]
   cases CH _ <;> rfl
 
+/-! ## 7. Accepting-Path State Transitions (`time-wait!`, `fin-acked-in`, `fin-in`, `receiving?`, `timed-out`) -/
+
+/-- Setting `c.state` to any valid TCP state `st ≤ 8` preserves `WellFormed`. -/
+theorem wellFormed_set_state (m : Mem) (c st : Cell) (hw : WellFormed m c) (hst : st.toNat ≤ 8) :
+    WellFormed (wr m (c + Words.«c.state».off) 8 st) c := by
+  have hother : ∀ o : Cell, 8#64 ≤ o - Words.«c.state».off → 8#64 ≤ Words.«c.state».off - o →
+      rd (wr m (c + Words.«c.state».off) 8 st) (c + o) 8 = rd m (c + o) 8 :=
+    fun o h1 h2 => rd_wr_field m c Words.«c.state».off o st h1 h2
+  exact ⟨by unfold cState; rw [rd_wr_same]; exact hst,
+    by unfold cTxAcked cTxSent; rw [hother Words.«c.tx-acked».off (by decide) (by decide), hother Words.«c.tx-sent».off (by decide) (by decide)]; exact hw.tx_acked_le_sent,
+    by unfold cTxSent cTxQueued; rw [hother Words.«c.tx-sent».off (by decide) (by decide), hother Words.«c.tx-queued».off (by decide) (by decide)]; exact hw.tx_sent_le_queued,
+    by unfold cTxQueued cTxAcked; rw [hother Words.«c.tx-queued».off (by decide) (by decide), hother Words.«c.tx-acked».off (by decide) (by decide)]; exact hw.tx_window,
+    by unfold cTxQueued; rw [hother Words.«c.tx-queued».off (by decide) (by decide)]; exact hw.tx_no_wrap,
+    by unfold cRxOut cRxIn; rw [hother Words.«c.rx-out».off (by decide) (by decide), hother Words.«c.rx-in».off (by decide) (by decide)]; exact hw.rx_out_le_in,
+    by unfold cRxIn cRxOut; rw [hother Words.«c.rx-in».off (by decide) (by decide), hother Words.«c.rx-out».off (by decide) (by decide)]; exact hw.rx_window,
+    by unfold cRxIn; rw [hother Words.«c.rx-in».off (by decide) (by decide)]; exact hw.rx_no_wrap,
+    by unfold cMss; rw [hother Words.«c.mss».off (by decide) (by decide)]; exact hw.mss_lo,
+    by unfold cMss; rw [hother Words.«c.mss».off (by decide) (by decide)]; exact hw.mss_hi,
+    by unfold cSndWnd; rw [hother Words.«c.snd-wnd».off (by decide) (by decide)]; exact hw.wnd_bound,
+    by unfold cFlags; rw [hother Words.«c.flags».off (by decide) (by decide)]; exact hw.fin_acked_sent,
+    by unfold cFlags; rw [hother Words.«c.flags».off (by decide) (by decide)]; exact hw.fin_sent_queued⟩
+
+/-- Setting `c.timeout` preserves `WellFormed`. -/
+theorem wellFormed_set_timeout (m : Mem) (c v : Cell) (hw : WellFormed m c) :
+    WellFormed (wr m (c + Words.«c.timeout».off) 8 v) c := by
+  have hother : ∀ o : Cell, 8#64 ≤ o - Words.«c.timeout».off → 8#64 ≤ Words.«c.timeout».off - o →
+      rd (wr m (c + Words.«c.timeout».off) 8 v) (c + o) 8 = rd m (c + o) 8 :=
+    fun o h1 h2 => rd_wr_field m c Words.«c.timeout».off o v h1 h2
+  exact ⟨by unfold cState; rw [hother Words.«c.state».off (by decide) (by decide)]; exact hw.state_le,
+    by unfold cTxAcked cTxSent; rw [hother Words.«c.tx-acked».off (by decide) (by decide), hother Words.«c.tx-sent».off (by decide) (by decide)]; exact hw.tx_acked_le_sent,
+    by unfold cTxSent cTxQueued; rw [hother Words.«c.tx-sent».off (by decide) (by decide), hother Words.«c.tx-queued».off (by decide) (by decide)]; exact hw.tx_sent_le_queued,
+    by unfold cTxQueued cTxAcked; rw [hother Words.«c.tx-queued».off (by decide) (by decide), hother Words.«c.tx-acked».off (by decide) (by decide)]; exact hw.tx_window,
+    by unfold cTxQueued; rw [hother Words.«c.tx-queued».off (by decide) (by decide)]; exact hw.tx_no_wrap,
+    by unfold cRxOut cRxIn; rw [hother Words.«c.rx-out».off (by decide) (by decide), hother Words.«c.rx-in».off (by decide) (by decide)]; exact hw.rx_out_le_in,
+    by unfold cRxIn cRxOut; rw [hother Words.«c.rx-in».off (by decide) (by decide), hother Words.«c.rx-out».off (by decide) (by decide)]; exact hw.rx_window,
+    by unfold cRxIn; rw [hother Words.«c.rx-in».off (by decide) (by decide)]; exact hw.rx_no_wrap,
+    by unfold cMss; rw [hother Words.«c.mss».off (by decide) (by decide)]; exact hw.mss_lo,
+    by unfold cMss; rw [hother Words.«c.mss».off (by decide) (by decide)]; exact hw.mss_hi,
+    by unfold cSndWnd; rw [hother Words.«c.snd-wnd».off (by decide) (by decide)]; exact hw.wnd_bound,
+    by unfold cFlags; rw [hother Words.«c.flags».off (by decide) (by decide)]; exact hw.fin_acked_sent,
+    by unfold cFlags; rw [hother Words.«c.flags».off (by decide) (by decide)]; exact hw.fin_sent_queued⟩
+
+/-- Setting `fin-received` in `c.flags` preserves `WellFormed`. -/
+theorem wellFormed_fin_received (m : Mem) (c : Cell) (hw : WellFormed m c) :
+    WellFormed (wr m (c + Words.«c.flags».off) 8 (cFlags m c ||| Words.«fin-received».val)) c := by
+  have hother : ∀ o : Cell, 8#64 ≤ o - Words.«c.flags».off → 8#64 ≤ Words.«c.flags».off - o →
+      rd (wr m (c + Words.«c.flags».off) 8 (cFlags m c ||| Words.«fin-received».val)) (c + o) 8 = rd m (c + o) 8 :=
+    fun o h1 h2 => rd_wr_field m c Words.«c.flags».off o _ h1 h2
+  have hfl : cFlags (wr m (c + Words.«c.flags».off) 8 (cFlags m c ||| Words.«fin-received».val)) c =
+      cFlags m c ||| Words.«fin-received».val := rd_wr_same _ _ _
+  have hfas : hasFlag (cFlags m c ||| Words.«fin-received».val) Words.«fin-acked».val = true →
+      hasFlag (cFlags m c ||| Words.«fin-received».val) Words.«fin-sent».val = true := by
+    intro h; have h1 : hasFlag (cFlags m c) Words.«fin-acked».val = true := by
+      dsimp only [hasFlag, Words.«fin-received».val, Words.«fin-acked».val] at h ⊢; bv_decide
+    have h2 := hw.fin_acked_sent h1
+    dsimp only [hasFlag, Words.«fin-received».val, Words.«fin-sent».val] at h2 ⊢; bv_decide
+  have hfsq : hasFlag (cFlags m c ||| Words.«fin-received».val) Words.«fin-sent».val = true →
+      hasFlag (cFlags m c ||| Words.«fin-received».val) Words.«fin-queued».val = true := by
+    intro h; have h1 : hasFlag (cFlags m c) Words.«fin-sent».val = true := by
+      dsimp only [hasFlag, Words.«fin-received».val, Words.«fin-sent».val] at h ⊢; bv_decide
+    have h2 := hw.fin_sent_queued h1
+    dsimp only [hasFlag, Words.«fin-received».val, Words.«fin-queued».val] at h2 ⊢; bv_decide
+  exact ⟨by unfold cState; rw [hother Words.«c.state».off (by decide) (by decide)]; exact hw.state_le,
+    by unfold cTxAcked cTxSent; rw [hother Words.«c.tx-acked».off (by decide) (by decide), hother Words.«c.tx-sent».off (by decide) (by decide)]; exact hw.tx_acked_le_sent,
+    by unfold cTxSent cTxQueued; rw [hother Words.«c.tx-sent».off (by decide) (by decide), hother Words.«c.tx-queued».off (by decide) (by decide)]; exact hw.tx_sent_le_queued,
+    by unfold cTxQueued cTxAcked; rw [hother Words.«c.tx-queued».off (by decide) (by decide), hother Words.«c.tx-acked».off (by decide) (by decide)]; exact hw.tx_window,
+    by unfold cTxQueued; rw [hother Words.«c.tx-queued».off (by decide) (by decide)]; exact hw.tx_no_wrap,
+    by unfold cRxOut cRxIn; rw [hother Words.«c.rx-out».off (by decide) (by decide), hother Words.«c.rx-in».off (by decide) (by decide)]; exact hw.rx_out_le_in,
+    by unfold cRxIn cRxOut; rw [hother Words.«c.rx-in».off (by decide) (by decide), hother Words.«c.rx-out».off (by decide) (by decide)]; exact hw.rx_window,
+    by unfold cRxIn; rw [hother Words.«c.rx-in».off (by decide) (by decide)]; exact hw.rx_no_wrap,
+    by unfold cMss; rw [hother Words.«c.mss».off (by decide) (by decide)]; exact hw.mss_lo,
+    by unfold cMss; rw [hother Words.«c.mss».off (by decide) (by decide)]; exact hw.mss_hi,
+    by unfold cSndWnd; rw [hother Words.«c.snd-wnd».off (by decide) (by decide)]; exact hw.wnd_bound,
+    by rw [hfl]; exact hfas, by rw [hfl]; exact hfsq⟩
+
+/-- `time-wait!` transitions `c.state` to `time-wait` (8) and sets `c.timeout`,
+preserving `WellFormed`. -/
+theorem time_wait_bang_wellFormed (c : Cell) (s r : List Cell) (m : Mem) (up : Cell) (e : Nat)
+    (hw : WellFormed m c)
+    (hdl : ∀ m' e', ∃ v m'' e'',
+      Words.«deadline» ⟨Words.«time-wait-ms».val :: c :: s, r, m', up, e'⟩ = .ok ⟨v :: c :: s, r, m'', up, e''⟩ ∧
+      WellFormed m'' c ∧ cState m'' c = cState m' c) :
+    ∃ m' e', Words.«time-wait!» ⟨c :: s, r, m, up, e⟩ = .ok ⟨s, r, m', up, e'⟩ ∧
+      WellFormed m' c ∧ cState m' c = Words.«time-wait».val := by
+  let m1 := wr m (c + Words.«c.state».off) 8 Words.«time-wait».val
+  have hw1 : WellFormed m1 c := wellFormed_set_state m c Words.«time-wait».val hw (by decide)
+  have hst1 : cState m1 c = Words.«time-wait».val := rd_wr_same _ _ _
+  obtain ⟨v, m2, e2, hdl2, hw2, hst2⟩ := hdl m1 e
+  dsimp only [m1] at hdl2
+  refine ⟨wr m2 (c + Words.«c.timeout».off) 8 v, e2, ?_, wellFormed_set_timeout m2 c v hw2, ?_⟩
+  · unfold Words.«time-wait!» Words.«time-wait!».code
+    generalize Words.«deadline» = DL at hdl2 ⊢
+    simp [forth] at hdl2
+    simp [forth, hdl2]
+  · unfold cState
+    rw [rd_wr_field m2 c Words.«c.timeout».off Words.«c.state».off v (by decide) (by decide)]
+    exact hst2.trans hst1
+
+/-- **`fin-acked-in` preserves `WellFormed`** across all states (`fin-wait-1 → fin-wait-2`,
+`closing → time-wait`, `last-ack → release-conn`, other → no-op). -/
+theorem fin_acked_in_wellFormed (c : Cell) (s r : List Cell) (m : Mem) (up : Cell) (e : Nat)
+    (hw : WellFormed m c)
+    (hdl_fw : ∀ m' e', ∃ v m'' e'',
+      Words.«deadline» ⟨Words.«fin-wait-ms».val :: c :: s, r, m', up, e'⟩ = .ok ⟨v :: c :: s, r, m'', up, e''⟩ ∧
+      WellFormed m'' c ∧ cState m'' c = cState m' c)
+    (hdl_tw : ∀ m' e', ∃ v m'' e'',
+      Words.«deadline» ⟨Words.«time-wait-ms».val :: c :: s, r, m', up, e'⟩ = .ok ⟨v :: c :: s, r, m'', up, e''⟩ ∧
+      WellFormed m'' c ∧ cState m'' c = cState m' c) :
+    (hasFlag (cFlags m c) Words.«fin-acked».val = true ∧ cState m c = Words.«last-ack».val →
+      Words.«fin-acked-in» ⟨c :: s, r, m, up, e⟩ = Words.«release-conn» ⟨c :: s, r, m, up, e⟩) ∧
+    (¬ (hasFlag (cFlags m c) Words.«fin-acked».val = true ∧ cState m c = Words.«last-ack».val) →
+      ∃ m' e', Words.«fin-acked-in» ⟨c :: s, r, m, up, e⟩ = .ok ⟨s, r, m', up, e'⟩ ∧ WellFormed m' c) := by
+  constructor
+  · rintro ⟨hfa, hla⟩
+    have hfa' : (4#64 &&& rd m (c + 136#64) 8) ≠ 0#64 := by
+      unfold hasFlag cFlags at hfa
+      simp only [Words.«c.flags».off, Words.«fin-acked».val, bne_iff_ne, ne_eq] at hfa
+      rw [BitVec.and_comm]; exact hfa
+    have hla' : rd m (c + 8#64) 8 = 4#64 := hla
+    unfold Words.«fin-acked-in» Words.«fin-acked-in».code
+    generalize Words.«release-conn» = RC; generalize Words.«time-wait!» = TW; generalize Words.«deadline» = DL
+    simp [forth, hfa', hla']
+    cases RC _ <;> rfl
+  · intro hnot
+    by_cases hfa : hasFlag (cFlags m c) Words.«fin-acked».val = true
+    · have hfa' : (4#64 &&& rd m (c + 136#64) 8) ≠ 0#64 := by
+        unfold hasFlag cFlags at hfa
+        simp only [Words.«c.flags».off, Words.«fin-acked».val, bne_iff_ne, ne_eq] at hfa
+        rw [BitVec.and_comm]; exact hfa
+      have hnla : rd m (c + 8#64) 8 ≠ 4#64 := fun h => hnot ⟨hfa, h⟩
+      by_cases hfw1 : rd m (c + 8#64) 8 = 5#64
+      · let m1 := wr m (c + Words.«c.state».off) 8 Words.«fin-wait-2».val
+        have hw1 : WellFormed m1 c := wellFormed_set_state m c Words.«fin-wait-2».val hw (by decide)
+        obtain ⟨v, m2, e2, hdl2, hw2, _⟩ := hdl_fw m1 e
+        dsimp only [m1] at hdl2
+        refine ⟨wr m2 (c + Words.«c.timeout».off) 8 v, e2, ?_, wellFormed_set_timeout m2 c v hw2⟩
+        unfold Words.«fin-acked-in» Words.«fin-acked-in».code
+        generalize Words.«release-conn» = RC; generalize Words.«time-wait!» = TW
+        generalize Words.«deadline» = DL at hdl2 ⊢
+        simp [forth] at hdl2
+        simp [forth, hfa', hfw1, hdl2]
+      · by_cases hcl : rd m (c + 8#64) 8 = 7#64
+        · obtain ⟨m', e', htw, hw', _⟩ := time_wait_bang_wellFormed c s r m up e hw hdl_tw
+          refine ⟨m', e', ?_, hw'⟩
+          unfold Words.«fin-acked-in» Words.«fin-acked-in».code
+          generalize Words.«release-conn» = RC; generalize Words.«deadline» = DL
+          generalize Words.«time-wait!» = TW at htw ⊢
+          simp [forth, hfa', hfw1, hcl, htw]
+        · refine ⟨m, e, ?_, hw⟩
+          unfold Words.«fin-acked-in» Words.«fin-acked-in».code
+          generalize Words.«release-conn» = RC; generalize Words.«time-wait!» = TW; generalize Words.«deadline» = DL
+          simp [forth, hfa', hfw1, hcl, hnla]
+    · have hfa' : (4#64 &&& rd m (c + 136#64) 8) = 0#64 := by
+        unfold hasFlag cFlags at hfa
+        simp only [Words.«c.flags».off, Words.«fin-acked».val, bne_iff_ne, ne_eq, Classical.not_not] at hfa
+        rw [BitVec.and_comm]; exact hfa
+      refine ⟨m, e, ?_, hw⟩
+      unfold Words.«fin-acked-in» Words.«fin-acked-in».code
+      generalize Words.«release-conn» = RC; generalize Words.«time-wait!» = TW; generalize Words.«deadline» = DL
+      simp [forth, hfa']
+
+/-- **`receiving?` exact specification:** returns `-1` iff `c.state ∈ {established, fin-wait-1, fin-wait-2}`,
+and `0` in all other states (`syn-received`, `close-wait`, `closing`, `last-ack`, `time-wait`, `closed`). -/
+theorem receiving_iff (c : Cell) (s r : List Cell) (m : Mem) (up : Cell) (e : Nat) :
+    Words.«receiving?» ⟨c :: s, r, m, up, e⟩ =
+      .ok ⟨(if cState m c = Words.«established».val ∨ cState m c = Words.«fin-wait-1».val ∨
+               cState m c = Words.«fin-wait-2».val
+            then 18446744073709551615#64 else 0#64) :: s, r, m, up, e⟩ := by
+  unfold cState
+  by_cases h2 : rd m (c + 8#64) 8 = 2#64
+  · simp [forth, h2]
+  · by_cases h5 : rd m (c + 8#64) 8 = 5#64
+    · simp [forth, h2, h5]
+    · by_cases h6 : rd m (c + 8#64) 8 = 6#64
+      · simp [forth, h2, h5, h6]
+      · simp [forth, h2, h5, h6]
+
+/-- **`timed-out` exact dispatch:** releases the connection directly in `time-wait` or
+`fin-wait-2`, and aborts it (sending RST then releasing) in all other states. -/
+theorem timed_out_dispatch (c : Cell) (s r : List Cell) (m : Mem) (up : Cell) (e : Nat) :
+    Words.«timed-out» ⟨c :: s, r, m, up, e⟩ =
+      if cState m c = Words.«time-wait».val ∨ cState m c = Words.«fin-wait-2».val then
+        Words.«release-conn» ⟨c :: s, r, m, up, e⟩
+      else
+        Words.«abort-connection» ⟨c :: s, r, m, up, e⟩ := by
+  unfold cState Words.«timed-out» Words.«timed-out».code
+  generalize Words.«release-conn» = RC
+  generalize Words.«abort-connection» = AC
+  by_cases h8 : rd m (c + 8#64) 8 = 8#64
+  · simp [forth, h8]; cases RC _ <;> rfl
+  · by_cases h6 : rd m (c + 8#64) 8 = 6#64
+    · simp [forth, h8, h6]; cases RC _ <;> rfl
+    · simp [forth, h8, h6]; cases AC _ <;> rfl
+
+set_option maxHeartbeats 1000000 in
+/-- **`fin-in` preserves `WellFormed`** across every branch: non-FIN (no-op), duplicate
+FIN (`ack-now`), out-of-order FIN (no-op), and in-order FIN (`established → close-wait`,
+`fin-wait-1 → closing`, `fin-wait-2 → time-wait`, other → state unchanged). -/
+theorem fin_in_wellFormed (c : Cell) (s r : List Cell) (m : Mem) (up : Cell) (e : Nat)
+    (hw : WellFormed m c)
+    (hwo : ∀ m' e', WellFormed m' c → ∃ m'' e'',
+      Words.«wake-owner» ⟨c :: c :: s, r, m', up, e'⟩ = .ok ⟨c :: s, r, m'', up, e''⟩ ∧
+      WellFormed m'' c)
+    (hdl_tw : ∀ m' e', ∃ v m'' e'',
+      Words.«deadline» ⟨Words.«time-wait-ms».val :: c :: s, r, m', up, e'⟩ = .ok ⟨v :: c :: s, r, m'', up, e''⟩ ∧
+      WellFormed m'' c ∧ cState m'' c = cState m' c) :
+    ∃ m' e', Words.«fin-in» ⟨c :: s, r, m, up, e⟩ = .ok ⟨s, r, m', up, e'⟩ ∧ WellFormed m' c := by
+  by_cases hfin : hasFlag (rd m Words.«i-flags».val 8) Words.«f-fin».val = true
+  · have hfin' : (1#64 &&& rd m Words.«i-flags».val 8) ≠ 0#64 := by
+      unfold hasFlag at hfin; simp only [Words.«f-fin».val, bne_iff_ne, ne_eq] at hfin
+      rw [BitVec.and_comm]; exact hfin
+    by_cases hfr : hasFlag (cFlags m c) Words.«fin-received».val = true
+    · have hfr' : (8#64 &&& rd m (c + 136#64) 8) ≠ 0#64 := by
+        unfold hasFlag cFlags at hfr
+        simp only [Words.«c.flags».off, Words.«fin-received».val, bne_iff_ne, ne_eq] at hfr
+        rw [BitVec.and_comm]; exact hfr
+      refine ⟨wr m (c + Words.«c.flags».off) 8 (cFlags m c ||| Words.«ack-now».val), e, ?_,
+        wellFormed_ack_now hw⟩
+      unfold Words.«fin-in» Words.«fin-in».code
+      generalize Words.«wake-owner» = WO; generalize Words.«time-wait!» = TW
+      generalize Words.«rcv-nxt» = RN
+      simp [forth, hfin', hfr', cFlags, BitVec.or_comm]
+    · have hfr' : (8#64 &&& rd m (c + 136#64) 8) = 0#64 := by
+        unfold hasFlag cFlags at hfr
+        simp only [Words.«c.flags».off, Words.«fin-received».val, bne_iff_ne, ne_eq, Classical.not_not] at hfr
+        rw [BitVec.and_comm]; exact hfr
+      have hrn : Words.«rcv-nxt» ⟨c :: ((rd m Words.«i-seq».val 8 + rd m Words.«i-len».val 8) &&& 4294967295#64) :: c :: s, r, m, up, e⟩ =
+          .ok ⟨rcvNxt m c :: ((rd m Words.«i-seq».val 8 + rd m Words.«i-len».val 8) &&& 4294967295#64) :: c :: s, r, m, up, e⟩ :=
+        rcvNxt_spec c _ r m up e
+      by_cases hseq : ((rd m Words.«i-seq».val 8 + rd m Words.«i-len».val 8) &&& 4294967295#64) = rcvNxt m c
+      · rw [hseq] at hrn
+        let m1 := wr m (c + Words.«c.flags».off) 8 (cFlags m c ||| Words.«fin-received».val)
+        have hw1 : WellFormed m1 c := wellFormed_fin_received m c hw
+        let m2 := wr m1 (c + Words.«c.flags».off) 8 (cFlags m1 c ||| Words.«ack-now».val)
+        have hw2 : WellFormed m2 c := wellFormed_ack_now hw1
+        obtain ⟨m3, e3, hwo3, hw3⟩ := hwo m2 e hw2
+        have hwo3' : Words.«wake-owner» ⟨c :: c :: s, r,
+            wr (wr m (c + 136#64) 8 (8#64 ||| rd m (c + 136#64) 8))
+              (c + 136#64) 8
+              (32#64 ||| rd (wr m (c + 136#64) 8 (8#64 ||| rd m (c + 136#64) 8)) (c + 136#64) 8),
+            up, e⟩ = .ok ⟨c :: s, r, m3, up, e3⟩ := by
+          simpa [m2, m1, cFlags, forth, BitVec.or_comm] using hwo3
+        by_cases hest : rd m3 (c + 8#64) 8 = 2#64
+        · refine ⟨wr m3 (c + Words.«c.state».off) 8 Words.«close-wait».val, e3, ?_,
+            wellFormed_set_state m3 c Words.«close-wait».val hw3 (by decide)⟩
+          unfold Words.«fin-in» Words.«fin-in».code
+          generalize Words.«time-wait!» = TW
+          generalize Words.«rcv-nxt» = RN at hrn ⊢
+          generalize Words.«wake-owner» = WO at hwo3' ⊢
+          simp [forth, hfin', hfr', hrn, hseq, hwo3', hest]
+        · by_cases hfw1 : rd m3 (c + 8#64) 8 = 5#64
+          · refine ⟨wr m3 (c + Words.«c.state».off) 8 Words.«closing».val, e3, ?_,
+              wellFormed_set_state m3 c Words.«closing».val hw3 (by decide)⟩
+            unfold Words.«fin-in» Words.«fin-in».code
+            generalize Words.«time-wait!» = TW
+            generalize Words.«rcv-nxt» = RN at hrn ⊢
+            generalize Words.«wake-owner» = WO at hwo3' ⊢
+            simp [forth, hfin', hfr', hrn, hseq, hwo3', hest, hfw1]
+          · by_cases hfw2 : rd m3 (c + 8#64) 8 = 6#64
+            · obtain ⟨m4, e4, htw4, hw4, _⟩ := time_wait_bang_wellFormed c s r m3 up e3 hw3 hdl_tw
+              refine ⟨m4, e4, ?_, hw4⟩
+              unfold Words.«fin-in» Words.«fin-in».code
+              generalize Words.«rcv-nxt» = RN at hrn ⊢
+              generalize Words.«wake-owner» = WO at hwo3' ⊢
+              generalize Words.«time-wait!» = TW at htw4 ⊢
+              simp [forth, hfin', hfr', hrn, hseq, hwo3', hest, hfw1, hfw2, htw4]
+            · refine ⟨m3, e3, ?_, hw3⟩
+              unfold Words.«fin-in» Words.«fin-in».code
+              generalize Words.«time-wait!» = TW
+              generalize Words.«rcv-nxt» = RN at hrn ⊢
+              generalize Words.«wake-owner» = WO at hwo3' ⊢
+              simp [forth, hfin', hfr', hrn, hseq, hwo3', hest, hfw1, hfw2]
+      · refine ⟨m, e, ?_, hw⟩
+        unfold Words.«fin-in» Words.«fin-in».code
+        generalize Words.«wake-owner» = WO; generalize Words.«time-wait!» = TW
+        generalize Words.«rcv-nxt» = RN at hrn ⊢
+        simp [forth, hfin', hfr', hrn, hseq]
+  · have hfin' : (1#64 &&& rd m Words.«i-flags».val 8) = 0#64 := by
+      unfold hasFlag at hfin; simp only [Words.«f-fin».val, bne_iff_ne, ne_eq, Classical.not_not] at hfin
+      rw [BitVec.and_comm]; exact hfin
+    refine ⟨m, e, ?_, hw⟩
+    unfold Words.«fin-in» Words.«fin-in».code
+    generalize Words.«wake-owner» = WO; generalize Words.«time-wait!» = TW
+    generalize Words.«rcv-nxt» = RN
+    simp [forth, hfin']
+
 end OS4.TcpState
