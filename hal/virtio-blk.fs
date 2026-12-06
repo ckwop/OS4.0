@@ -50,6 +50,9 @@ variable #found   -1 #found !         \ disks started; -1 until the first look
 : #disks     ( -- n )  disks-open #found @ ;
 : blk-count  ( n -- u )  dup #disks u< if disk d.blocks @ else drop 0 then ;
 
+: disk-reset  ( dk -- )  \ reset device and queue after a timeout (TD-36)
+  dup d.vq @ vq-reset  dup d.base @ swap disk-start ;
+
 : blk-request  ( buf type sector dk -- status )
   >r  r@ d.header 8 + !  dup r@ d.header l!  0 r@ d.header 4 + l!
   $ff r@ d.status c!
@@ -60,7 +63,8 @@ variable #found   -1 #found !         \ disks started; -1 until the first look
     req-in = if d-write else 0 then d-next or  1024 swap 2 r@ d.vq @ 1 desc!
     r@ d.status 1 d-write 0 r@ d.vq @ 2 desc!
   then
-  0 r@ d.vq @ r@ d.base @ 0 vq-submit  r@ d.vq @ vq-wait
+  0 r@ d.vq @ r@ d.base @ 0 vq-submit
+  r@ d.vq @ ['] vq-wait catch ?dup if  nip  r> disk-reset  throw  then
   r> d.status c@ ;
 
 \ A block beyond the disk is refused here, not by the device: its sector number

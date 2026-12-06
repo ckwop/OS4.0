@@ -4,7 +4,7 @@
 data-disk @ disk d.vq @ constant real-vq
 8 new-vq constant dead-vq
 : deaf  ( -- )  dead-vq data-disk @ disk d.vq ! ;
-: hear  ( -- )  real-vq data-disk @ disk d.vq ! ;
+: hear  ( -- )  real-vq data-disk @ disk d.vq !  data-disk @ disk disk-reset ;
 \ A read the disk never answers: -263, and no buffer claims the block.
 deaf  9 ' block catch .  drop  hear
 9 block c@ .

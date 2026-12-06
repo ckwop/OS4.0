@@ -78,6 +78,11 @@ $74726976 constant virtio-magic
 : vq-avail   ( vq -- addr )  3 cells + @ ;
 : vq-used    ( vq -- addr )  4 cells + @ ;
 
+: vq-reset  ( vq -- )  \ zero a virtqueue's rings and seen index before device re-init (TD-36)
+  0 over vq-seen !
+  dup vq-avail  over vq-size 2* 6 +  0 fill
+  dup vq-used   swap vq-size 8 * 6 +  0 fill ;
+
 : new-vq  ( n -- vq )  \ a virtqueue of n entries, zeroed
   align here >r  dup ,  0 , 0 , 0 , 0 ,
   here 15 + -16 and dp !

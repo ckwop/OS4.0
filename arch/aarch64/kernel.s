@@ -166,6 +166,9 @@ boot_files:
 	bootfile "hal/linux-rng.fs"
 .else
 .ifdef EC2
+	bootfile "hal/acpi.fs"
+	bootfile "hal/pcie.fs"
+	bootfile "hal/nvme.fs"
 	bootfile "hal/ec2-stubs.fs"
 .else
 	bootfile "hal/virtio.fs"

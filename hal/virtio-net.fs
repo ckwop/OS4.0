@@ -39,6 +39,15 @@ create mac 6 allot
 : net-up?   ( -- flag )  net-open  net-base @ 0<> ;
 : net-mac   ( -- addr )  mac ;
 
+: net-reset  ( -- )  \ reset NIC and both queues after a transmit timeout (TD-36)
+  net-base @ ?dup 0= if exit then
+  rx-vq vq-reset  tx-vq vq-reset
+  dup net-f-mac virtio-start drop
+  dup rx-vq 0 virtio-queue
+  dup tx-vq 1 virtio-queue
+  virtio-ready
+  #rx-bufs 0 do i rx-post loop ;
+
 : net-send  ( addr len -- )
   net-up? 0= if 2drop exit then
   0 max  /net-buf /net-header - min           \ held to the buffer, whatever the caller asks
@@ -46,7 +55,8 @@ create mac 6 allot
   tx-buf /net-header 0 fill
   >r  tx-buf /net-header + r@ cmove
   tx-buf r> /net-header + 0 0 tx-vq 0 desc!
-  0 tx-vq net-base @ 1 vq-submit  tx-vq vq-wait ;
+  0 tx-vq net-base @ 1 vq-submit
+  tx-vq ['] vq-wait catch ?dup if  nip  net-reset  throw  then ;
 
 \ The id and length come from the device, so neither is trusted: a buffer we
 \ never posted is ignored, and a length is held to the buffer.

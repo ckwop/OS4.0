@@ -1,0 +1,11 @@
+OS 4.0
+\ EC2 platform NVMe test (Stage 3): ACPI, PCIe, NVMe 512B persistence across reboot  ok
+.nvme nvme0: vol-os4test000000001 1024 blocks (512 B sectors)
+ ok
+.disk volume 42, 1024 blocks ok
+5 wipe  ok
+0 >line : nvme-sq dup * ;  ok
+sync  ok
+OS 4.0
+5 load 9 nvme-sq . 81  ok
+100 ms .( timer ok) timer ok ok

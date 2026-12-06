@@ -1,0 +1,9 @@
+\ EC2 platform NVMe test (Stage 3): ACPI, PCIe, NVMe 512B persistence across reboot
+.nvme
+.disk
+5 wipe
+0 >line : nvme-sq dup * ;
+sync
+\ --- reboot ---
+5 load 9 nvme-sq .
+100 ms .( timer ok)

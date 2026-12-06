@@ -64,7 +64,7 @@ TESTS   := python3 tools/run-tests.py --disks /tmp/os4-test-disks --setup "$(TES
 TEST_HOSTED = --cmd "$(CONSOLE) $(call HOSTED_CMD,{disk}$(comma){appdisk},{port} {peerport})"
 TEST_VIRT   = --cmd "$(CONSOLE) $(call VIRT_CMD,{disk},$(NET_TEST),{appdisk})"
 
-.PHONY: all build build-ec2 image image-ec2 data app run run-hosted run-ec2-qemu run-tap proofs proofs-extract test test-hosted test-virt test-app check-course ping-check tcp-check clean FORCE
+.PHONY: all build build-ec2 image image-ec2 data app run run-hosted run-ec2-qemu run-tap proofs proofs-extract test test-hosted test-virt test-ec2-qemu test-app check-course ping-check tcp-check clean FORCE
 
 all: build
 
@@ -248,7 +248,7 @@ proofs-extract: $(GENERATED) $(GENERATED_VIRT) $(GENERATED_EC2) $(ASM_PRIMS_LEAN
 # build instead of holding the VM (#137).
 proofs: proofs-extract
 	cd proofs && LEAN_NUM_THREADS=1 timeout 5400 lake build OS4.Foots.NetTcp
-	cd proofs && LEAN_NUM_THREADS=2 timeout 5400 lake build OS4 OS4Virt OS4Ec2 OS4.Drivers OS4.Pools OS4.Parsers OS4.IpCheck OS4.Icmp OS4.Ports OS4.Passwords OS4.AuthBudget OS4.Dhcp OS4.Ec2Boot OS4.FindConn OS4.NewConn OS4.Arp OS4.ConnPool OS4.LoopBounds OS4.VirtioQueue OS4.TcpState OS4.PrimAsm OS4.MultiTask
+	cd proofs && LEAN_NUM_THREADS=2 timeout 5400 lake build OS4 OS4Virt OS4Ec2 OS4.Drivers OS4.Pools OS4.Parsers OS4.IpCheck OS4.Icmp OS4.Ports OS4.Passwords OS4.AuthBudget OS4.Dhcp OS4.Ec2Boot OS4.AcpiPcie OS4.Nvme OS4.FindConn OS4.NewConn OS4.Arp OS4.ConnPool OS4.LoopBounds OS4.VirtioQueue OS4.TcpState OS4.PrimAsm OS4.MultiTask
 
 # Platform-independent tests in tests/, platform-specific ones beside them.
 test-hosted: $(HOSTED)
@@ -256,6 +256,10 @@ test-hosted: $(HOSTED)
 
 test-virt: $(BOOT_IMG)
 	$(TESTS) $(TEST_VIRT) tests tests/baremetal
+
+TEST_EC2 := --cmd "$(CONSOLE) $(EC2_CMD) -drive file={disk},format=raw,if=none,id=nv0,cache=writeback -device nvme,drive=nv0,serial=vol-os4test000000001"
+test-ec2-qemu: $(BOOT_EC2)
+	$(TESTS) $(TEST_EC2) tests/ec2
 
 # An app's tests, APP/tests/*.in, on both builds, each with APP as its app
 # disk (unless the test has a <name>.app of its own). APP must be absolute.
