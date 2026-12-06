@@ -116,4 +116,119 @@ theorem entropy_chunk_frame (m : Mem) (addr u x : Cell)
       exact Nat.mod_eq_of_lt (by omega)
     omega
 
+private theorem slt_zero_pos (u : BitVec 64) (hpos : 0 < u.toNat) (hlt : u.toNat < 2^63) :
+    BitVec.slt 0#64 u = true := by
+  have h1 : 0#64 < u := hpos
+  have h2 : u < 0x8000000000000000#64 := hlt
+  bv_decide
+
+private theorem slt_32_iff (u : BitVec 64) (hlt : u.toNat < 2^63) :
+    (if BitVec.slt 32#64 u then 32#64 else u) = BitVec.ofNat 64 (min u.toNat 32) := by
+  have h2 : u < 0x8000000000000000#64 := hlt
+  by_cases h : u.toNat ≤ 32
+  · have hle : u ≤ 32#64 := h
+    have hnslt : BitVec.slt 32#64 u = false := by bv_decide
+    simp [hnslt, Nat.min_eq_left h]
+  · have hgt : 32#64 < u := show 32 < u.toNat by omega
+    have hslt : BitVec.slt 32#64 u = true := by bv_decide
+    simp [hslt, Nat.min_eq_right (by omega : 32 ≤ u.toNat)]
+
+/-- Full multi-block `entropy` loop induction: for ANY `u` with `0 ≤ u < 2^63`
+(covering `0`, unaligned `< 32`, `32`, and arbitrary multi-block `> 32`) and any
+address `x` outside `[addr, addr + u)` (and outside `rng-step`'s private buffers),
+`entropy (addr, u)` always terminates and preserves `m x`. -/
+theorem entropy_loop_bounds (x : Cell) (s r : List Cell) (up : Cell)
+    (hrng : ∀ (a l : Cell) (m : Mem) (e : Nat),
+      ∃ m' e', Words.«rng-step» ⟨l :: a :: s, r, m, up, e⟩ = .ok ⟨l :: a :: s, r, m', up, e'⟩ ∧
+        m' x = m x) :
+    ∀ (k : Nat) (addr u : Cell) (m : Mem) (e : Nat),
+      u.toNat = k → k < 2^63 → k ≤ (x - addr).toNat →
+      ∃ m' e', Words.«entropy» ⟨u :: addr :: s, r, m, up, e⟩ = .ok ⟨s, r, m', up, e'⟩ ∧
+        m' x = m x := by
+  suffices hrun :
+      ∀ (k : Nat) (addr u : Cell) (m : Mem) (e : Nat),
+        u.toNat = k → k < 2^63 → k ≤ (x - addr).toNat →
+        ∃ fuel m' e',
+          run Words.«entropy».code fuel 0 ⟨u :: addr :: s, r, m, up, e⟩ = .ok ⟨s, r, m', up, e'⟩ ∧
+          m' x = m x by
+    intro k addr u m e hk hlt hout
+    obtain ⟨fuel, m', e', hstep, hmx⟩ := hrun k addr u m e hk hlt hout
+    refine ⟨m', e', ?_, hmx⟩
+    unfold Words.«entropy»
+    exact loopThread_eq _ _ fuel _ hstep (by simp [outOfFuel])
+  intro k
+  induction k using Nat.strongRecOn with
+  | ind k ih =>
+    intro addr u m e hk hlt hout
+    by_cases hk0 : k = 0
+    · have hu0 : u = 0#64 := by
+        apply BitVec.eq_of_toNat_eq
+        simp [hk, hk0]
+      subst hu0
+      refine ⟨10, m, e, ?_, rfl⟩
+      simp [forth]
+    · have hpos : BitVec.slt 0#64 u = true := slt_zero_pos u (by omega) (by omega)
+      have hmin : (if BitVec.slt 32#64 u then 32#64 else u) = BitVec.ofNat 64 (min u.toNat 32) :=
+        slt_32_iff u (by omega)
+      let n := min u.toNat 32
+      have hn_pos : 0 < n := by omega
+      have hn_le : n ≤ u.toNat := Nat.min_le_left _ _
+      obtain ⟨m1, e1, hstep1, hm1x⟩ := hrng addr u m e
+      let m2 := Prim.cmoveM n m1 Words.«rng-out».val addr
+      have hm2x : m2 x = m1 x :=
+        entropy_chunk_frame m1 addr u x (by omega) (by omega)
+      let addr' := addr + BitVec.ofNat 64 n
+      let u' := u - BitVec.ofNat 64 n
+      have hu'_toNat : u'.toNat = k - n := by
+        have hle : BitVec.ofNat 64 n ≤ u := by
+          change (BitVec.ofNat 64 n).toNat ≤ u.toNat
+          rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+          exact hn_le
+        rw [BitVec.toNat_sub_of_le hle, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega), hk]
+      have hout' : k - n ≤ (x - addr').toNat := by
+        have hsub : x - addr' = (x - addr) - BitVec.ofNat 64 n := by
+          dsimp only [addr']; bv_omega
+        rw [hsub]
+        have hle : BitVec.ofNat 64 n ≤ x - addr := by
+          change (BitVec.ofNat 64 n).toNat ≤ (x - addr).toNat
+          rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+          omega
+        rw [BitVec.toNat_sub_of_le hle, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+        omega
+      obtain ⟨fuel', m', e', hrest, hm'x⟩ :=
+        ih (k - n) (by omega) addr' u' m2 e1 hu'_toNat (by omega) hout'
+      refine ⟨fuel' + 16, m', e', ?_, ?_⟩
+      · have hn_eq : BitVec.ofNat 64 n = if BitVec.slt 32#64 u = true then 32#64 else u := hmin.symm
+        by_cases hgt : BitVec.slt 32#64 u = true
+        · have hn32 : n = 32 := by
+            have : (BitVec.ofNat 64 n).toNat = 32 := by rw [hn_eq, hgt]; rfl
+            rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)] at this
+            exact this
+          have hstep_run :
+              run Words.«entropy».code (fuel' + 16) 0 ⟨u :: addr :: s, r, m, up, e⟩ =
+              run Words.«entropy».code fuel' 0 ⟨u' :: addr' :: s, r, m2, up, e1⟩ := by
+            dsimp only [addr', u', m2]
+            rw [hn32]
+            simp only [Words.«entropy».code]
+            generalize Words.«rng-step» = RS at hstep1 ⊢
+            simp [forth, hpos, hstep1, hgt]
+          rw [hstep_run]
+          exact hrest
+        · have hgtf : BitVec.slt 32#64 u = false := Bool.eq_false_iff.mpr hgt
+          have hnu : BitVec.ofNat 64 n = u := by rw [hn_eq, hgtf]; rfl
+          have hstep_run :
+              run Words.«entropy».code (fuel' + 16) 0 ⟨u :: addr :: s, r, m, up, e⟩ =
+              run Words.«entropy».code fuel' 0 ⟨u' :: addr' :: s, r, m2, up, e1⟩ := by
+            dsimp only [addr', u', m2]
+            rw [hnu, show n = u.toNat by
+              have := congrArg BitVec.toNat hnu
+              rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)] at this
+              exact this]
+            simp only [Words.«entropy».code]
+            generalize Words.«rng-step» = RS at hstep1 ⊢
+            simp [forth, hpos, hstep1, hgtf]
+          rw [hstep_run]
+          exact hrest
+      · rw [hm'x, hm2x, hm1x]
+
 end OS4.Entropy

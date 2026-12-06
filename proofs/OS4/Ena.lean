@@ -1,6 +1,7 @@
 import OS4.Words.HalEna
 import OS4.FootPrims
 import OS4.Memory
+import OS4.Loops
 
 /-!
 # Amazon ENA network driver proofs (`hal/ena.fs`, Stage 4)
@@ -280,5 +281,155 @@ theorem ena_zero_rings_state (s r : List Cell) (m : Mem) (up : Cell) (e : Nat) :
             Words.«ena-rx-cq-phase».val 8 1#64, up, e⟩ := by
   simp [forth]
   exact ⟨_, rfl⟩
+
+-- ============================================================================
+-- 6. Deeper RX data-path clamping/re-post & AQ completion validation
+-- ============================================================================
+
+/-- Any 2-byte little-endian memory read fits in 16 bits (`< 65536`). -/
+private theorem rd2_lt_65536 (m : Mem) (a : Cell) : rd m a 2 < 65536#64 := by
+  simp only [rd]
+  have h0 : (m a).setWidth 64 < 256#64 := by bv_decide
+  have h1 : (m (a + 1#64)).setWidth 64 < 256#64 := by bv_decide
+  bv_decide
+
+private theorem lt65536_nonneg (v : BitVec 64) (hv : v < 65536#64) : BitVec.slt v 0#64 = false := by
+  bv_decide
+
+private theorem lt65536_clamp2048 (v : BitVec 64) (hv : v < 65536#64) :
+    (if BitVec.slt 2048#64 v then 2048#64 else v) ≤ 2048#64 := by
+  bv_decide
+
+set_option maxHeartbeats 1000000 in
+/-- Valid-`req_id` RX completion safety: for ANY untrusted 16-bit `rawLen` (`0..65535`)
+and valid `req_id < 64`, `net-poll`:
+1. Clamps the returned length to `clen = min(rawLen, 2048) ≤ 2048`.
+2. Copies strictly `clen` bytes into `[addr, addr + clen)` (preserving every byte
+   outside `[addr, addr + 2048)` before re-posting).
+3. Always re-posts the exact `req_id` via `ena-rx-post` (preventing RX ring starvation). -/
+theorem ena_net_poll_valid_clamps_and_reposts (addr idx' ph' : Cell)
+    (s r : List Cell) (m : Mem) (up : Cell) (e : Nat)
+    (hup : Words.«net-up?» ⟨addr :: s, r, m, up, e⟩ = .ok ⟨(-1#64) :: addr :: s, r, m, up, e⟩)
+    (hslot : let slot := rd m Words.«ena-rx-cq-head».val 8 * 16#64 + rd m Words.«ena-rx-cq».val 8
+             ((rd m slot 4 >>> (24 : Nat)) &&& 1#64) = rd m Words.«ena-rx-cq-phase».val 8)
+    (hrn : let slot := rd m Words.«ena-rx-cq-head».val 8 * 16#64 + rd m Words.«ena-rx-cq».val 8
+           Words.«ena-ring-next»
+             ⟨63#64 :: rd m Words.«ena-rx-cq-phase».val 8 :: rd m Words.«ena-rx-cq-head».val 8 :: addr :: s,
+              slot :: r, m, up, e⟩ =
+             .ok ⟨ph' :: idx' :: addr :: s, slot :: r, m, up, e⟩)
+    (hreq : let slot := rd m Words.«ena-rx-cq-head».val 8 * 16#64 + rd m Words.«ena-rx-cq».val 8
+            let m1 := wr (wr m Words.«ena-rx-cq-phase».val 8 ph') Words.«ena-rx-cq-head».val 8 idx'
+            (rd m1 (slot + 6#64) 2).ult 64#64 = true)
+    (mPost : Mem) (ePost : Nat)
+    (hpost : let slot := rd m Words.«ena-rx-cq-head».val 8 * 16#64 + rd m Words.«ena-rx-cq».val 8
+             let m1 := wr (wr m Words.«ena-rx-cq-phase».val 8 ph') Words.«ena-rx-cq-head».val 8 idx'
+             let rawLen := rd m1 (slot + 4#64) 2
+             let reqId := rd m1 (slot + 6#64) 2
+             let clen := if BitVec.slt 2048#64 rawLen then 2048#64 else rawLen
+             let m2 := if BitVec.slt 0#64 clen then
+                         Prim.cmoveM clen.toNat m1 (reqId * 2048#64 + rd m1 Words.«ena-rx-bufs».val 8) addr
+                       else m1
+             Words.«ena-rx-post» ⟨reqId :: s, clen :: r, m2, up, e⟩ =
+               .ok ⟨s, clen :: r, mPost, up, ePost⟩) :
+    let slot := rd m Words.«ena-rx-cq-head».val 8 * 16#64 + rd m Words.«ena-rx-cq».val 8
+    let m1 := wr (wr m Words.«ena-rx-cq-phase».val 8 ph') Words.«ena-rx-cq-head».val 8 idx'
+    let rawLen := rd m1 (slot + 4#64) 2
+    let reqId := rd m1 (slot + 6#64) 2
+    let clen := if BitVec.slt 2048#64 rawLen then 2048#64 else rawLen
+    let m2 := if BitVec.slt 0#64 clen then
+                Prim.cmoveM clen.toNat m1 (reqId * 2048#64 + rd m1 Words.«ena-rx-bufs».val 8) addr
+              else m1
+    Words.«net-poll» ⟨addr :: s, r, m, up, e⟩ = .ok ⟨clen :: s, r, mPost, up, ePost⟩ ∧
+    clen.toNat ≤ 2048 ∧
+    (∀ x, 2048 ≤ (x - addr).toNat → m2 x = m1 x) := by
+  intro slot m1 rawLen reqId clen m2
+  have hrawLt : rawLen < 65536#64 := rd2_lt_65536 m1 (slot + 4#64)
+  have hnonneg : BitVec.slt rawLen 0#64 = false := lt65536_nonneg rawLen hrawLt
+  have hclenLeBv : clen ≤ 2048#64 := lt65536_clamp2048 rawLen hrawLt
+  have hclenLe : clen.toNat ≤ 2048 := hclenLeBv
+  refine ⟨?_, hclenLe, ?_⟩
+  · simp only [Words.«net-poll», Words.«net-poll».code, thread, run]
+    generalize Words.«net-up?» = NU at hup ⊢
+    generalize Words.«ena-ring-next» = RN at hrn ⊢
+    generalize Words.«ena-rx-post» = RP at hpost ⊢
+    dsimp only [slot, m1, rawLen, reqId, clen, m2] at hnonneg hpost ⊢
+    by_cases hgt : BitVec.slt 2048#64 (rd (wr (wr m Words.«ena-rx-cq-phase».val 8 ph') Words.«ena-rx-cq-head».val 8 idx')
+        (rd m Words.«ena-rx-cq-head».val 8 * 16#64 + rd m Words.«ena-rx-cq».val 8 + 4#64) 2) = true
+    · have hpos : BitVec.slt 0#64 (2048#64 : Cell) = true := by decide
+      simp [forth, hup, hslot, hrn, hreq, hnonneg, hgt, hpos] at hpost ⊢
+      simp [hpost]
+    · have hgtf : BitVec.slt 2048#64 (rd (wr (wr m Words.«ena-rx-cq-phase».val 8 ph') Words.«ena-rx-cq-head».val 8 idx')
+          (rd m Words.«ena-rx-cq-head».val 8 * 16#64 + rd m Words.«ena-rx-cq».val 8 + 4#64) 2) = false :=
+        Bool.eq_false_iff.mpr hgt
+      by_cases hpos : BitVec.slt 0#64 (rd (wr (wr m Words.«ena-rx-cq-phase».val 8 ph') Words.«ena-rx-cq-head».val 8 idx')
+          (rd m Words.«ena-rx-cq-head».val 8 * 16#64 + rd m Words.«ena-rx-cq».val 8 + 4#64) 2) = true
+      · simp [forth, hup, hslot, hrn, hreq, hnonneg, hgtf, hpos] at hpost ⊢
+        simp [hpost]
+      · have hposf : BitVec.slt 0#64 (rd (wr (wr m Words.«ena-rx-cq-phase».val 8 ph') Words.«ena-rx-cq-head».val 8 idx')
+            (rd m Words.«ena-rx-cq-head».val 8 * 16#64 + rd m Words.«ena-rx-cq».val 8 + 4#64) 2) = false :=
+          Bool.eq_false_iff.mpr hpos
+        simp [forth, hup, hslot, hrn, hreq, hnonneg, hgtf, hposf] at hpost ⊢
+        simp [hpost]
+  · intro x hx
+    dsimp only [m2]
+    split
+    · exact cmoveM_other x clen.toNat m1 _ addr fun j hj hxa => by
+        subst hxa
+        have hlt : j < 2048 := Nat.lt_of_lt_of_le hj hclenLe
+        have : (addr + BitVec.ofNat 64 j - addr).toNat = j := by
+          rw [show addr + BitVec.ofNat 64 j - addr = BitVec.ofNat 64 j by bv_omega]
+          rw [BitVec.toNat_ofNat]
+          exact Nat.mod_eq_of_lt (by omega)
+        omega
+    · rfl
+
+/-- Admin Queue completion validation: when the next `ACQ` slot has a matching phase bit
+but a non-zero `status` byte, `ena-aq-wait` advances the ACQ head/phase and throws `-265`. -/
+theorem ena_aq_wait_bad_status (dl idx' ph' : Cell) (s r : List Cell) (m : Mem) (up : Cell) (e e1 : Nat)
+    (hdl : Words.«ena-deadline» ⟨5000#64 :: s, r, m, up, e⟩ = .ok ⟨dl :: s, r, m, up, e1⟩)
+    (hph : let slot := rd m Words.«ena-acq-head».val 8 * 64#64 + rd m Words.«ena-aq-cq».val 8
+           (rd m (slot + 3#64) 1 &&& 1#64) = rd m Words.«ena-acq-phase».val 8)
+    (hrn : let slot := rd m Words.«ena-acq-head».val 8 * 64#64 + rd m Words.«ena-aq-cq».val 8
+           Words.«ena-ring-next»
+             ⟨31#64 :: rd m Words.«ena-acq-phase».val 8 :: rd m Words.«ena-acq-head».val 8 :: slot :: s,
+              r, m, up, e1⟩ =
+             .ok ⟨ph' :: idx' :: slot :: s, r, m, up, e1⟩)
+    (hsts : let slot := rd m Words.«ena-acq-head».val 8 * 64#64 + rd m Words.«ena-aq-cq».val 8
+            let m1 := wr (wr m Words.«ena-acq-phase».val 8 ph') Words.«ena-acq-head».val 8 idx'
+            rd m1 (slot + 2#64) 1 ≠ 0#64) :
+    let m1 := wr (wr m Words.«ena-acq-phase».val 8 ph') Words.«ena-acq-head».val 8 idx'
+    Words.«ena-aq-wait» ⟨s, r, m, up, e⟩ = .error ⟨.throw (-265#64), m1, e1⟩ := by
+  unfold Words.«ena-aq-wait»
+  refine loopThread_eq _ _ 80 _ ?_ (by simp [outOfFuel])
+  simp only [Words.«ena-aq-wait».code]
+  generalize Words.«ena-deadline» = DL at hdl ⊢
+  generalize Words.«ena-ring-next» = RN at hrn ⊢
+  simp [forth, hdl, hph, hrn, hsts]
+
+/-- Admin Queue completion validation: when the next `ACQ` slot has matching phase and
+`status = 0`, but its 12-bit `cmd_id` does not match `ena-cmd-id`, `ena-aq-wait` throws `-265`. -/
+theorem ena_aq_wait_bad_cmd_id (dl idx' ph' : Cell) (s r : List Cell) (m : Mem) (up : Cell) (e e1 : Nat)
+    (hdl : Words.«ena-deadline» ⟨5000#64 :: s, r, m, up, e⟩ = .ok ⟨dl :: s, r, m, up, e1⟩)
+    (hph : let slot := rd m Words.«ena-acq-head».val 8 * 64#64 + rd m Words.«ena-aq-cq».val 8
+           (rd m (slot + 3#64) 1 &&& 1#64) = rd m Words.«ena-acq-phase».val 8)
+    (hrn : let slot := rd m Words.«ena-acq-head».val 8 * 64#64 + rd m Words.«ena-aq-cq».val 8
+           Words.«ena-ring-next»
+             ⟨31#64 :: rd m Words.«ena-acq-phase».val 8 :: rd m Words.«ena-acq-head».val 8 :: slot :: s,
+              r, m, up, e1⟩ =
+             .ok ⟨ph' :: idx' :: slot :: s, r, m, up, e1⟩)
+    (hsts : let slot := rd m Words.«ena-acq-head».val 8 * 64#64 + rd m Words.«ena-aq-cq».val 8
+            let m1 := wr (wr m Words.«ena-acq-phase».val 8 ph') Words.«ena-acq-head».val 8 idx'
+            rd m1 (slot + 2#64) 1 = 0#64)
+    (hcid : let slot := rd m Words.«ena-acq-head».val 8 * 64#64 + rd m Words.«ena-aq-cq».val 8
+            let m1 := wr (wr m Words.«ena-acq-phase».val 8 ph') Words.«ena-acq-head».val 8 idx'
+            (rd m1 slot 2 &&& 4095#64) ≠ rd m1 Words.«ena-cmd-id».val 8) :
+    let m1 := wr (wr m Words.«ena-acq-phase».val 8 ph') Words.«ena-acq-head».val 8 idx'
+    Words.«ena-aq-wait» ⟨s, r, m, up, e⟩ = .error ⟨.throw (-265#64), m1, e1⟩ := by
+  unfold Words.«ena-aq-wait»
+  refine loopThread_eq _ _ 80 _ ?_ (by simp [outOfFuel])
+  simp only [Words.«ena-aq-wait».code]
+  generalize Words.«ena-deadline» = DL at hdl ⊢
+  generalize Words.«ena-ring-next» = RN at hrn ⊢
+  simp [forth, hdl, hph, hrn, hsts, hcid]
 
 end OS4.Ena
