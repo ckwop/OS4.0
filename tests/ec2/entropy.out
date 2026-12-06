@@ -1,0 +1,23 @@
+OS 4.0
+\ EC2 entropy test (Stage 4, TD-24): jitter conditioner, write bounds, multi-block distinctness  ok
+.rng rng: jitter
+ ok
+create ebuf 80 allot  ok
+ebuf 80 $a5 fill  ok
+\ Zero-length call must be a no-op  ok
+ebuf 8 + 0 entropy  ok
+ebuf 8 + c@ $a5 = . -1  ok
+\ 1-byte call must not touch neighbors  ok
+ebuf 8 + 1 entropy  ok
+ebuf 7 + c@ $a5 =  ebuf 9 + c@ $a5 = and . -1  ok
+\ 64-byte call (2 blocks): sentinels intact, blocks differ, counter advances by 2  ok
+rng-ctr @  ok
+ebuf 8 + 64 entropy  ok
+rng-ctr @ swap - . 2  ok
+ebuf 7 + c@ $a5 =  ebuf 72 + c@ $a5 = and . -1  ok
+\ Compare first 32 bytes against second 32 bytes (must not be equal)  ok
+: blocks-differ?  ( -- flag )  compiled
+  false  32 0 do  compiled
+    ebuf 8 + i + c@  ebuf 40 + i + c@  <> or  compiled
+  loop ;  ok
+blocks-differ? . -1  ok

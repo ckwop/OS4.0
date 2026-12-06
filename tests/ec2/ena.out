@@ -1,0 +1,124 @@
+OS 4.0
+\ EC2 ENA mock BAR0 + concurrent device task test (Stage 4)  ok
+\ 1. Pure descriptor bit-packing & ring-wrap math  ok
+60 0 1 ena-tx-len-ctrl hex . decimal 1D00003C  ok
+60 $405 0 ena-tx-len-ctrl hex . decimal 1C01003C  ok
+$405 ena-tx-meta-ctrl hex . decimal 1400000  ok
+1 ena-rx-ctrl hex . decimal 1D  ok
+0 ena-rx-ctrl hex . decimal 1C  ok
+63 1 63 ena-ring-next . . 0 0  ok
+0 0 63 ena-ring-next . . 0 1  ok
+\ 2. Mock BAR0 + concurrent ENA hardware task  ok
+create mock-bar 4096 allot  ok
+mock-bar 4096 0 fill  ok
+variable mock-run   true mock-run !  ok
+variable mock-aq-seen  ok
+variable mock-acq-idx  ok
+variable mock-acq-ph  1 mock-acq-ph !  ok
+variable mock-tx-seen  ok
+variable mock-tx-cq-idx  ok
+variable mock-tx-cq-ph  1 mock-tx-cq-ph !  ok
+variable mock-tx-last-len  ok
+variable mock-cq-next  ok
+: mock-do-reset  ( -- )  compiled
+  mock-bar ena-dev-ctl + l@ 1 and if  compiled
+    ena-sts-reset-prog mock-bar ena-dev-sts + l!  compiled
+    0 mock-aq-seen !  0 mock-acq-idx !  1 mock-acq-ph !  compiled
+    0 mock-tx-seen !  0 mock-tx-cq-idx !  1 mock-tx-cq-ph !  compiled
+    0 mock-cq-next !  compiled
+    0 mock-bar ena-aq-db + l!  compiled
+    0 mock-bar $100 + l!  compiled
+  else  compiled
+    ena-sts-ready mock-bar ena-dev-sts + l!  compiled
+  then ;  ok
+: mock-do-aq  ( -- )  compiled
+  ena-aq-sq @ 0= if exit then  compiled
+  mock-bar ena-aq-db + l@  mock-aq-seen @ = if exit then  compiled
+  mock-aq-seen @ ena-aq-mask and ena-aq-stride * ena-aq-sq @ + >r  compiled
+  mock-acq-idx @ ena-aq-stride * ena-aq-cq @ +  compiled
+  dup ena-aq-stride 0 fill  compiled
+  r@ l@ $ffff and over w!  compiled
+  0 over 2 + c!  compiled
+  mock-acq-ph @ 1 and over 3 + c!  compiled
+  r@ 2 + c@ ena-op-get-feat = if  compiled
+    $02 over 32 + c!  $42 over 33 + c!  $ac over 34 + c!  compiled
+    $11 over 35 + c!  $00 over 36 + c!  $02 over 37 + c!  compiled
+  then  compiled
+  r@ 2 + c@ ena-op-create-cq = if  compiled
+    1 mock-cq-next +!  compiled
+    mock-cq-next @ over 8 + w!  compiled
+  then  compiled
+  r@ 2 + c@ ena-op-create-sq = if  compiled
+    r@ 4 + c@ $20 = if $100 else $104 then over 12 + l!  compiled
+  then  compiled
+  drop r> drop  compiled
+  1 mock-aq-seen +!  compiled
+  mock-acq-idx @ mock-acq-ph @ ena-aq-mask ena-ring-next  compiled
+  mock-acq-ph ! mock-acq-idx ! ;  ok
+: mock-do-tx  ( -- )  compiled
+  ena-tx-db-off @ 0= if exit then  compiled
+  mock-bar $100 + l@  mock-tx-seen @ = if exit then  compiled
+  mock-tx-seen @ ena-io-mask and 16 * ena-tx-sq @ + l@ $ffff and mock-tx-last-len !  compiled
+  mock-tx-cq-idx @ 8 * ena-tx-cq @ +  compiled
+  mock-tx-seen @ ena-io-mask and over w!  compiled
+  0 over 2 + c!  compiled
+  mock-tx-cq-ph @ 1 and swap 3 + c!  compiled
+  1 mock-tx-seen +!  compiled
+  mock-tx-cq-idx @ mock-tx-cq-ph @ ena-io-mask ena-ring-next  compiled
+  mock-tx-cq-ph ! mock-tx-cq-idx ! ;  ok
+: mock-ena-loop  ( -- )  compiled
+  begin mock-run @ while  compiled
+    mock-do-reset  compiled
+    mock-do-aq  compiled
+    mock-do-tx  compiled
+    pause  compiled
+  repeat ;  ok
+task mock-ena-task  ok
+' mock-ena-loop mock-ena-task start  ok
+\ 3. Bring up ENA on mock BAR0  ok
+mock-bar ena-init-at  ok
+net-up? . -1  ok
+net-mac c@ hex . net-mac 1 + c@ . net-mac 5 + c@ . decimal 2 42 2  ok
+ena-rx-tail @ . ena-rx-phase @ . 64 0  ok
+\ 4. TX path: empty frame ignored, 60B frame sent, 3000B frame clamped to 2048  ok
+create tx-frm 64 allot  tx-frm 64 $5a fill  ok
+tx-frm 0 net-send  ena-tx-tail @ . 0  ok
+tx-frm 60 net-send  ena-tx-tail @ . mock-tx-last-len @ . 1 60  ok
+tx-frm 3000 net-send  ena-tx-tail @ . mock-tx-last-len @ . 2 2048  ok
+\ 5. RX path: empty poll, valid 64B frame, hostile req_id=99, hostile len=4096, hostile len=0  ok
+create rx-dst 2048 allot  ok
+rx-dst net-poll . 0  ok
+\ Inject valid completion for req_id=3, len=64  ok
+3 ena-rx-buf 64 $3c fill  ok
+ena-rx-cq-head @ 16 * ena-rx-cq @ +  ok
+ena-rx-cq-phase @ 24 lshift over l!  ok
+64 over 4 + w!  ok
+3 swap 6 + w!  ok
+rx-dst net-poll . 64  ok
+rx-dst c@ hex . rx-dst $3f + c@ . decimal 3C 3C  ok
+ena-rx-tail @ . 65  ok
+\ Inject hostile completion: req_id=99 (>= 64) must be dropped cleanly  ok
+rx-dst 64 $ee fill  ok
+ena-rx-cq-head @ 16 * ena-rx-cq @ +  ok
+ena-rx-cq-phase @ 24 lshift over l!  ok
+64 over 4 + w!  ok
+99 swap 6 + w!  ok
+rx-dst net-poll . 0  ok
+rx-dst c@ hex . decimal EE  ok
+\ Inject hostile completion: len=4096 (> 2048) must clamp to 2048  ok
+ena-rx-cq-head @ 16 * ena-rx-cq @ +  ok
+ena-rx-cq-phase @ 24 lshift over l!  ok
+4096 over 4 + w!  ok
+4 swap 6 + w!  ok
+rx-dst net-poll . 2048  ok
+\ Inject hostile completion: len=0 returns 0 and re-posts req_id=5  ok
+ena-rx-cq-head @ 16 * ena-rx-cq @ +  ok
+ena-rx-cq-phase @ 24 lshift over l!  ok
+0 over 4 + w!  ok
+5 swap 6 + w!  ok
+rx-dst net-poll . 0  ok
+ena-rx-tail @ . 67  ok
+\ 6. Explicit TD-36 reset re-initializes cleanly  ok
+ena-reset  ok
+net-up? . ena-tx-tail @ . ena-rx-tail @ . -1 0 64  ok
+false mock-run !  ok

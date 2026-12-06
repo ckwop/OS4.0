@@ -169,7 +169,8 @@ boot_files:
 	bootfile "hal/acpi.fs"
 	bootfile "hal/pcie.fs"
 	bootfile "hal/nvme.fs"
-	bootfile "hal/ec2-stubs.fs"
+	bootfile "hal/ena.fs"
+	bootfile "hal/ec2-rng.fs"
 .else
 	bootfile "hal/virtio.fs"
 	bootfile "hal/virtio-blk.fs"
@@ -227,6 +228,9 @@ dstack_top:	.space	16		// guard: an underflowing word reads here, then INTERPRET
 rstack:		.space	RSTACK_BYTES
 rstack_top:
 user0:		.space	U_SIZE
+.ifdef EC2
+var_rndr_ok:	.quad	0		// non-zero if the last rndr@ succeeded (NZCV.Z=0)
+.endif
 
 // CHECK_STACKS: throw if either stack has grown past its limit. In every colon
 // call and backward branch, so runaway recursion and runaway loops are caught

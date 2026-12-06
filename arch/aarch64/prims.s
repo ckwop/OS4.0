@@ -382,6 +382,28 @@ pause_end:
 	ldr	x0, [x0]
 	PUSH	x0
 	NEXT
+
+	defcode	"rndr?", w_rndrq		// ( -- flag ) ARMv8.5 FEAT_RNG supported
+	mrs	x0, id_aa64isar0_el1
+	lsr	x0, x0, #60
+	cmp	x0, #0
+	csetm	x0, ne
+	PUSH	x0
+	NEXT
+
+	defcode	"rndr@", w_rndrfetch		// ( -- x ) read RNDR; sets rndr-ok? flag
+	mrs	x0, s3_3_c2_c4_0		// RNDR (op0=3, op1=3, CRn=2, CRm=4, op2=0)
+	csetm	x1, ne				// Z=0 means valid random bits in x0
+	ldr	x2, =var_rndr_ok
+	str	x1, [x2]
+	PUSH	x0
+	NEXT
+
+	defcode	"rndr-ok?", w_rndrokq		// ( -- flag ) did the last rndr@ succeed?
+	ldr	x0, =var_rndr_ok
+	ldr	x0, [x0]
+	PUSH	x0
+	NEXT
 .endif
 .endif
 

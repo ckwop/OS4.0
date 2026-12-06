@@ -1,0 +1,123 @@
+\ EC2 ENA mock BAR0 + concurrent device task test (Stage 4)
+\ 1. Pure descriptor bit-packing & ring-wrap math
+60 0 1 ena-tx-len-ctrl hex . decimal
+60 $405 0 ena-tx-len-ctrl hex . decimal
+$405 ena-tx-meta-ctrl hex . decimal
+1 ena-rx-ctrl hex . decimal
+0 ena-rx-ctrl hex . decimal
+63 1 63 ena-ring-next . .
+0 0 63 ena-ring-next . .
+\ 2. Mock BAR0 + concurrent ENA hardware task
+create mock-bar 4096 allot
+mock-bar 4096 0 fill
+variable mock-run   true mock-run !
+variable mock-aq-seen
+variable mock-acq-idx
+variable mock-acq-ph  1 mock-acq-ph !
+variable mock-tx-seen
+variable mock-tx-cq-idx
+variable mock-tx-cq-ph  1 mock-tx-cq-ph !
+variable mock-tx-last-len
+variable mock-cq-next
+: mock-do-reset  ( -- )
+  mock-bar ena-dev-ctl + l@ 1 and if
+    ena-sts-reset-prog mock-bar ena-dev-sts + l!
+    0 mock-aq-seen !  0 mock-acq-idx !  1 mock-acq-ph !
+    0 mock-tx-seen !  0 mock-tx-cq-idx !  1 mock-tx-cq-ph !
+    0 mock-cq-next !
+    0 mock-bar ena-aq-db + l!
+    0 mock-bar $100 + l!
+  else
+    ena-sts-ready mock-bar ena-dev-sts + l!
+  then ;
+: mock-do-aq  ( -- )
+  ena-aq-sq @ 0= if exit then
+  mock-bar ena-aq-db + l@  mock-aq-seen @ = if exit then
+  mock-aq-seen @ ena-aq-mask and ena-aq-stride * ena-aq-sq @ + >r
+  mock-acq-idx @ ena-aq-stride * ena-aq-cq @ +
+  dup ena-aq-stride 0 fill
+  r@ l@ $ffff and over w!
+  0 over 2 + c!
+  mock-acq-ph @ 1 and over 3 + c!
+  r@ 2 + c@ ena-op-get-feat = if
+    $02 over 32 + c!  $42 over 33 + c!  $ac over 34 + c!
+    $11 over 35 + c!  $00 over 36 + c!  $02 over 37 + c!
+  then
+  r@ 2 + c@ ena-op-create-cq = if
+    1 mock-cq-next +!
+    mock-cq-next @ over 8 + w!
+  then
+  r@ 2 + c@ ena-op-create-sq = if
+    r@ 4 + c@ $20 = if $100 else $104 then over 12 + l!
+  then
+  drop r> drop
+  1 mock-aq-seen +!
+  mock-acq-idx @ mock-acq-ph @ ena-aq-mask ena-ring-next
+  mock-acq-ph ! mock-acq-idx ! ;
+: mock-do-tx  ( -- )
+  ena-tx-db-off @ 0= if exit then
+  mock-bar $100 + l@  mock-tx-seen @ = if exit then
+  mock-tx-seen @ ena-io-mask and 16 * ena-tx-sq @ + l@ $ffff and mock-tx-last-len !
+  mock-tx-cq-idx @ 8 * ena-tx-cq @ +
+  mock-tx-seen @ ena-io-mask and over w!
+  0 over 2 + c!
+  mock-tx-cq-ph @ 1 and swap 3 + c!
+  1 mock-tx-seen +!
+  mock-tx-cq-idx @ mock-tx-cq-ph @ ena-io-mask ena-ring-next
+  mock-tx-cq-ph ! mock-tx-cq-idx ! ;
+: mock-ena-loop  ( -- )
+  begin mock-run @ while
+    mock-do-reset
+    mock-do-aq
+    mock-do-tx
+    pause
+  repeat ;
+task mock-ena-task
+' mock-ena-loop mock-ena-task start
+\ 3. Bring up ENA on mock BAR0
+mock-bar ena-init-at
+net-up? .
+net-mac c@ hex . net-mac 1 + c@ . net-mac 5 + c@ . decimal
+ena-rx-tail @ . ena-rx-phase @ .
+\ 4. TX path: empty frame ignored, 60B frame sent, 3000B frame clamped to 2048
+create tx-frm 64 allot  tx-frm 64 $5a fill
+tx-frm 0 net-send  ena-tx-tail @ .
+tx-frm 60 net-send  ena-tx-tail @ . mock-tx-last-len @ .
+tx-frm 3000 net-send  ena-tx-tail @ . mock-tx-last-len @ .
+\ 5. RX path: empty poll, valid 64B frame, hostile req_id=99, hostile len=4096, hostile len=0
+create rx-dst 2048 allot
+rx-dst net-poll .
+\ Inject valid completion for req_id=3, len=64
+3 ena-rx-buf 64 $3c fill
+ena-rx-cq-head @ 16 * ena-rx-cq @ +
+ena-rx-cq-phase @ 24 lshift over l!
+64 over 4 + w!
+3 swap 6 + w!
+rx-dst net-poll .
+rx-dst c@ hex . rx-dst $3f + c@ . decimal
+ena-rx-tail @ .
+\ Inject hostile completion: req_id=99 (>= 64) must be dropped cleanly
+rx-dst 64 $ee fill
+ena-rx-cq-head @ 16 * ena-rx-cq @ +
+ena-rx-cq-phase @ 24 lshift over l!
+64 over 4 + w!
+99 swap 6 + w!
+rx-dst net-poll .
+rx-dst c@ hex . decimal
+\ Inject hostile completion: len=4096 (> 2048) must clamp to 2048
+ena-rx-cq-head @ 16 * ena-rx-cq @ +
+ena-rx-cq-phase @ 24 lshift over l!
+4096 over 4 + w!
+4 swap 6 + w!
+rx-dst net-poll .
+\ Inject hostile completion: len=0 returns 0 and re-posts req_id=5
+ena-rx-cq-head @ 16 * ena-rx-cq @ +
+ena-rx-cq-phase @ 24 lshift over l!
+0 over 4 + w!
+5 swap 6 + w!
+rx-dst net-poll .
+ena-rx-tail @ .
+\ 6. Explicit TD-36 reset re-initializes cleanly
+ena-reset
+net-up? . ena-tx-tail @ . ena-rx-tail @ .
+false mock-run !

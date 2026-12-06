@@ -52,6 +52,7 @@ PRIMS = {
     "emit": "Prim.emit", "syscall": "Prim.syscall", "bye": "Prim.bye",
     "dmb": "Prim.barrier", "dsb": "Prim.barrier", ">phys": "Prim.phys", "execute": "executeM",
     "map-mmio": "Prim.mapMmio", "map-ram": "Prim.mapMmio", "rsdp@": "Prim.ask", "hhdm@": "Prim.ask",
+    "rndr?": "Prim.ask", "rndr@": "Prim.ask", "rndr-ok?": "Prim.ask",
     "sha256-block": "Prim.sha256block", "sha256-out": "Prim.sha256out",
     # The compiler and the interpreter.
     ",": "Prim.comma", "search-list": "Prim.searchList", "parse-name": "Prim.parseName",
