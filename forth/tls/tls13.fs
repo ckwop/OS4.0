@@ -1,4 +1,7 @@
 \ tls13.fs: RFC 8446 TLS 1.3 server record layer and handshake.
+\ Multi-task safe: 8 pooled per-connection TLS session records (`user tls-ctx`)
+\ with per-session keys, IVs, sequence numbers, and record buffers, plus
+\ `tls-pool-lock`, `tls-hs-lock`, and `tls-aead-lock` semaphores.
 \ Supports:
 \   Key exchange: X25519MLKEM768 (0x11EC, post-quantum hybrid, preferred)
 \                 X25519         (0x001D, classical fallback)
@@ -17,6 +20,111 @@ variable tls-cert-len
 
 : tls-set-mldsa65  ( sk4032 cert-addr cert-len -- )
   tls-cert-len !  tls-cert-ptr !  tls-key-ptr !  $0905 tls-sigalg ! ;
+
+\ ---- Pooled Per-Connection TLS Session State (8 concurrent sessions)
+
+16640 constant /tls-rec         \ max RFC 8446 ciphertext record payload
+    8 constant #tls-sessions
+33536 constant /tls-sess        \ 256B header + 16640B rxbuf + 16640B txbuf
+
+\ Offsets within a session record
+: t.used    ( s -- a )  ;
+: t.conn    ( s -- a )    8 + ;
+: t.r-enc   ( s -- a )   16 + ;
+: t.w-enc   ( s -- a )   24 + ;
+: t.rseq    ( s -- a )   32 + ;
+: t.wseq    ( s -- a )   40 + ;
+: t.rkey    ( s -- a )   48 + ; \ 32 bytes
+: t.riv     ( s -- a )   80 + ; \ 12 bytes
+: t.wkey    ( s -- a )   96 + ; \ 32 bytes
+: t.wiv     ( s -- a )  128 + ; \ 12 bytes
+: t.group   ( s -- a )  144 + ;
+: t.app-off ( s -- a )  152 + ;
+: t.app-len ( s -- a )  160 + ;
+: t.hdr     ( s -- a )  168 + ; \ 5-byte record header
+: t.tr-dst  ( s -- a )  176 + ;
+: t.tr-rem  ( s -- a )  184 + ;
+: t.tw-len  ( s -- a )  192 + ;
+: t.tw-type ( s -- a )  200 + ;
+: t.tr-type ( s -- a )  208 + ;
+: t.tr-len  ( s -- a )  216 + ;
+: t.ts-p    ( s -- a )  224 + ;
+: t.ts-rem  ( s -- a )  232 + ;
+: t.owner   ( s -- a )  240 + ; \ owning task (`up@`), 0 when free
+: t.rxbuf   ( s -- a )  256 + ; \ 16640 bytes
+: t.txbuf   ( s -- a )  16896 + ; \ 16640 bytes (5B header + up to 16635B)
+
+create tls-pool  #tls-sessions /tls-sess * allot
+tls-pool  #tls-sessions /tls-sess *  0 fill
+
+semaphore tls-pool-lock
+semaphore tls-hs-lock
+semaphore tls-aead-lock
+
+: tls-slot  ( i -- sess )  /tls-sess * tls-pool + ;
+
+\ Find the current task's active TLS session (0 if none; uses zero user-area cells)
+: tls-ctx  ( -- sess | 0 )
+  #tls-sessions 0 do
+    i tls-slot dup t.used @ if
+      dup t.owner @ up@ = if  unloop exit  then
+    then drop
+  loop 0 ;
+
+: tls-wipe  ( sess -- )
+  dup t.rkey 32 0 fill
+  dup t.riv  12 0 fill
+  dup t.wkey 32 0 fill
+  dup t.wiv  12 0 fill
+  0 over t.rseq !   0 over t.wseq !
+  0 over t.r-enc !  0 over t.w-enc !
+  0 over t.app-off ! 0 over t.app-len !
+  0 swap t.group ! ;
+
+: (tls-alloc)  ( -- sess | 0 )
+  #tls-sessions 0 do
+    i tls-slot  dup t.used @ 0= if
+      true over t.used !
+      dup tls-wipe
+      up@ over t.owner !
+      unloop exit
+    then drop
+  loop 0 ;
+
+: tls-alloc  ( -- sess | 0 )  ['] (tls-alloc) tls-pool-lock locked ;
+
+: (tls-free)  ( sess -- )
+  dup tls-wipe
+  0 over t.conn !
+  0 over t.owner !
+  false swap t.used ! ;
+
+: tls-free  ( sess -- )  ?dup if ['] (tls-free) tls-pool-lock locked then ;
+
+\ Convenience accessors on current task's tls-ctx
+: tls-conn    ( -- a )  tls-ctx t.conn ;
+: tls-r-enc   ( -- a )  tls-ctx t.r-enc ;
+: tls-w-enc   ( -- a )  tls-ctx t.w-enc ;
+: tls-rseq    ( -- a )  tls-ctx t.rseq ;
+: tls-wseq    ( -- a )  tls-ctx t.wseq ;
+: tls-rkey    ( -- a )  tls-ctx t.rkey ;
+: tls-riv     ( -- a )  tls-ctx t.riv ;
+: tls-wkey    ( -- a )  tls-ctx t.wkey ;
+: tls-wiv     ( -- a )  tls-ctx t.wiv ;
+: tls-group   ( -- a )  tls-ctx t.group ;
+: tls-app-off ( -- a )  tls-ctx t.app-off ;
+: tls-app-len ( -- a )  tls-ctx t.app-len ;
+: tls-hdr     ( -- a )  tls-ctx t.hdr ;
+: tr-dst      ( -- a )  tls-ctx t.tr-dst ;
+: tr-rem      ( -- a )  tls-ctx t.tr-rem ;
+: tw-len      ( -- a )  tls-ctx t.tw-len ;
+: tw-type     ( -- a )  tls-ctx t.tw-type ;
+: tr-type     ( -- a )  tls-ctx t.tr-type ;
+: tr-len      ( -- a )  tls-ctx t.tr-len ;
+: ts-p        ( -- a )  tls-ctx t.ts-p ;
+: ts-rem      ( -- a )  tls-ctx t.ts-rem ;
+: tls-rxbuf   ( -- a )  tls-ctx t.rxbuf ;
+: tls-txbuf   ( -- a )  tls-ctx t.txbuf ;
 
 \ ---- Running SHA-256 transcript (isolated from HKDF/HMAC sha-* state)
 
@@ -53,9 +161,8 @@ variable tls-tr-cnt
   over  8 rshift $ff and over 1 + c!
   swap           $ff and swap 2 + c! ;
 
-\ ---- TCP exact-byte reader (on cur-conn, no changes to tcp.fs)
+\ ---- TCP exact-byte reader (per-session fields in tls-ctx)
 
-variable tr-dst  variable tr-rem
 : tcp-read-exact  ( addr len conn -- ok? )
   cur-conn !  tr-rem !  tr-dst !
   io-start
@@ -75,32 +182,12 @@ variable tr-dst  variable tr-rem
   repeat
   true ;
 
-\ ---- TLS 1.3 connection state & record buffers
+\ ---- Shared non-pausing AEAD & handshake scratch buffers (protected by locks)
 
-16640 constant /tls-rec         \ max RFC 8446 ciphertext record payload
-variable tls-conn
-variable tls-r-enc              \ reading encrypted records?
-variable tls-w-enc              \ writing encrypted records?
-variable tls-rseq               \ 64-bit read record sequence number
-variable tls-wseq               \ 64-bit write record sequence number
-variable tls-group              \ negotiated NamedGroup ($11EC or $001D)
-
-create tls-rkey  32 allot       \ active read key
-create tls-riv   12 allot       \ active read IV
-create tls-wkey  32 allot       \ active write key
-create tls-wiv   12 allot       \ active write IV
 create tls-nonce 12 allot
-create tls-hdr    5 allot
+create tls-ptbuf /tls-rec allot \ plaintext staging buffer (under tls-aead-lock)
 
-create tls-rxbuf /tls-rec allot \ raw record payload (or decrypted inner plaintext)
-create tls-txbuf /tls-rec 5 + allot \ 5B header + payload/ciphertext + 16B tag
-create tls-ptbuf /tls-rec allot \ plaintext staging buffer for encryption
-
-\ Buffered unread application data
-variable tls-app-off
-variable tls-app-len
-
-\ Handshake secrets & buffers
+\ Handshake secrets & buffers (protected by tls-hs-lock)
 create tls-zeros   32 allot
 create tls-ehash   32 allot     \ SHA-256("")
 create tls-early   32 allot
@@ -138,9 +225,8 @@ create tls-xsk      32 allot    \ ephemeral X25519 secret key (classical mode)
     tls-nonce 4 + i +  dup c@ rot xor swap c!
   loop drop ;
 
-\ ---- Record Layer: Read & Write
+\ ---- Record Layer: Read & Write (per-session fields, lock only around AEAD)
 
-variable tw-len  variable tw-type
 : tls-write-plain  ( type addr len -- )
   tw-len !  swap tw-type !
   tw-type @ tls-txbuf c!
@@ -149,27 +235,41 @@ variable tw-len  variable tw-type
   tls-txbuf 5 +  tw-len @ move
   tls-txbuf  tw-len @ 5 +  tls-conn @ send ;
 
-: tls-write-enc  ( inner-type addr len -- )
-  tw-len !  swap tw-type !
-  \ Build TLSInnerPlaintext = payload || inner-type
+: (tls-encrypt-rec)  ( addr -- )
   tls-ptbuf tw-len @ move
   tw-type @ tls-ptbuf tw-len @ + c!
-  \ 5-byte TLSCiphertext header (AAD)
   23 tls-txbuf c!
   $03 tls-txbuf 1 + c!  $03 tls-txbuf 2 + c!
   tw-len @ 17 +  tls-txbuf 3 + be16!
-  \ Nonce = wiv XOR wseq; increment wseq
   tls-wiv tls-wseq @ tls-make-nonce
   1 tls-wseq +!
-  \ Encrypt into tls-txbuf+5, tag at tls-txbuf+5+tw-len+1
   tls-wkey tls-nonce tls-txbuf 5
   tls-ptbuf  tls-txbuf 5 +  tw-len @ 1 +
-  tls-txbuf 5 + tw-len @ 1 + +  aead-encrypt
+  tls-txbuf 5 + tw-len @ 1 + +  aead-encrypt ;
+
+: tls-write-enc  ( inner-type addr len -- )
+  tw-len !  swap tw-type !
+  ['] (tls-encrypt-rec) tls-aead-lock locked
   tls-txbuf  tw-len @ 22 +  tls-conn @ send ;
 
-variable tr-type  variable tr-len
+: (tls-decrypt-rec)  ( -- type len ok? )
+  tls-riv tls-rseq @ tls-make-nonce
+  1 tls-rseq +!
+  tls-rkey tls-nonce tls-hdr 5
+  tls-rxbuf tls-ptbuf  tr-len @ 16 -
+  tls-rxbuf tr-len @ 16 - +  aead-decrypt  0= if  0 0 false exit  then
+  \ Strip trailing zero padding from TLSInnerPlaintext
+  tr-len @ 16 -
+  begin dup 0> while
+    1 -  tls-ptbuf over + c@ ?dup if
+      swap dup >r  tls-ptbuf tls-rxbuf rot move
+      r> true exit
+    then
+  repeat
+  drop 0 0 false ;
+
 \ Read one TLS record; decrypts if tls-r-enc is true.
-\ Returns ( inner-type len ok? ) with payload in tls-rxbuf.
+\ Returns ( inner-type len ok? ) with payload in this session's tls-rxbuf.
 : tls-read-record  ( -- type len ok? )
   tls-hdr 5 tls-conn @ tcp-read-exact 0= if  0 0 false exit  then
   tls-hdr c@ tr-type !
@@ -185,21 +285,7 @@ variable tr-type  variable tr-len
   then
   tr-type @ 23 <> if  0 0 false exit  then
   tr-len @ 17 < if  0 0 false exit  then
-  tls-riv tls-rseq @ tls-make-nonce
-  1 tls-rseq +!
-  tls-rkey tls-nonce tls-hdr 5
-  tls-rxbuf tls-ptbuf  tr-len @ 16 -
-  tls-rxbuf tr-len @ 16 - +  aead-decrypt  0= if  0 0 false exit  then
-  \ Strip trailing zero padding from TLSInnerPlaintext
-  tr-len @ 16 -
-  begin dup 0> while
-    1 -  tls-ptbuf over + c@ ?dup if
-      ( pt-len inner-type )
-      swap dup >r  tls-ptbuf tls-rxbuf rot move
-      r> true exit
-    then
-  repeat
-  drop 0 0 false ;
+  ['] (tls-decrypt-rec) tls-aead-lock locked ;
 
 \ ---- ClientHello Parser
 
@@ -291,7 +377,7 @@ variable ch-eend   variable ch-kend
   repeat
   ch-cs-ok @ ch-ver-ok @ and ch-sig-ok @ and tls-group @ 0<> and ;
 
-\ ---- Handshake message builder buffer
+\ ---- Handshake message builder buffer (protected by tls-hs-lock)
 
 create tls-msg 8192 allot
 variable tm-pos
@@ -332,7 +418,6 @@ create tls-ccs    1 c,
   tls-sid-len @ tm-c,  tls-sid tls-sid-len @ tm-bytes,
   $1303 tm-16,                                  \ TLS_CHACHA20_POLY1305_SHA256
   0 tm-c,                                       \ legacy_compression_method
-  \ extensions total length = 6 (supported_versions) + 8 + tls-sshare-len (key_share)
   14 tls-sshare-len @ + tm-16,
   $002b tm-16,  2 tm-16,  $0304 tm-16,          \ supported_versions = TLS 1.3
   $0033 tm-16,  tls-sshare-len @ 4 + tm-16,     \ key_share
@@ -394,13 +479,9 @@ create tls-vdata 32 allot
   tls-vdata 32 tm-bytes,
   tls-send-hs ;
 
-\ ---- Public TLS 1.3 Server API
+\ ---- Public TLS 1.3 Server API (multi-task safe)
 
-: tls-accept  ( conn -- ok? )
-  tls-conn !
-  false tls-r-enc !  false tls-w-enc !
-  0 tls-rseq !  0 tls-wseq !
-  0 tls-app-off !  0 tls-app-len !
+: (tls-accept)  ( -- ok? )
   tls-zeros 32 0 fill
   0 0 tls-ehash sha256
   tls-tr-init
@@ -436,7 +517,7 @@ create tls-vdata 32 allot
   tls-chs-ts tls-chs-key tls-chs-iv tls-expand-key-iv
   tls-shs-ts tls-shs-key tls-shs-iv tls-expand-key-iv
 
-  \ Activate handshake encryption keys
+  \ Activate handshake encryption keys in this session
   tls-chs-key tls-rkey 32 move  tls-chs-iv tls-riv 12 move
   tls-shs-key tls-wkey 32 move  tls-shs-iv tls-wiv 12 move
   0 tls-rseq !  0 tls-wseq !
@@ -478,8 +559,13 @@ create tls-vdata 32 allot
   tls-ss 64 0 fill  tls-hs-sec 32 0 fill
   true ;
 
+: tls-accept  ( conn -- ok? )
+  tls-alloc dup 0= if  2drop false exit  then
+  t.conn !
+  ['] (tls-accept) tls-hs-lock locked
+  dup 0= if  tls-ctx tls-free  then ;
+
 \ Send application data (chunks at 16384 bytes)
-variable ts-p  variable ts-rem
 : tls-send  ( addr len -- )
   ts-rem !  ts-p !
   begin ts-rem @ 0> while
@@ -511,7 +597,8 @@ variable ts-p  variable ts-rem
 create tls-cn  1 c, 0 c,                        \ Alert: warning(1), close_notify(0)
 
 : tls-close  ( -- )
+  tls-ctx 0= if exit then
   tls-w-enc @ if  21 tls-cn 2 ['] tls-write-enc catch if drop 2drop then  then
-  tls-rkey 32 0 fill  tls-wkey 32 0 fill
-  tls-riv  12 0 fill  tls-wiv  12 0 fill
-  tls-conn @ close-connection ;
+  tls-conn @ >r
+  tls-ctx tls-free
+  r> close-connection ;

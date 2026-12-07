@@ -439,4 +439,13 @@ theorem open_file_guards (addr len : Cell) (s r : List Cell) (m : Mem) (u : Cell
   · simp [forth, hdir]
   · simp [forth, hndir, hc0, hsz]
 
+/-- **Negative-length `f-read` guard:** passing any negative byte count `u < 0`
+    is clamped to `0` by `0 max`, returning `0` immediately with zero memory writes
+    (preventing `cmove` from interpreting a negative count as `≈ 2⁶⁴`). -/
+theorem f_read_neg_returns_zero (addr ulen f : Cell) (s r : List Cell) (m : Mem) (u : Cell) (e : Nat)
+    (hneg : ulen.slt 0#64 = true) :
+    run Words.«f-read».code 30 0 ⟨f :: ulen :: addr :: s, r, m, u, e⟩ =
+      .ok ⟨0#64 :: s, r, m, u, e⟩ := by
+  simp [forth, run, hneg]
+
 end OS4.Files

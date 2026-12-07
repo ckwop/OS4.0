@@ -142,10 +142,15 @@ def main():
                 hex_load_forth("md-sk", md_sk),
                 hex_load_forth("md-cert", md_cert),
                 "create ebuf 512 allot",
-                ": serve-one  ( -- )  4443 accept-connection tls-accept if  ebuf 512 tls-recv dup 0> if  s\" ECHO: \" tls-send  ebuf swap tls-send  else drop then  tls-close  else  tls-conn @ close-connection  then ;",
+                "create cbuf0 256 allot  create cbuf1 256 allot",
+                ": serve-buf  ( conn buf -- )  swap dup tls-accept if  drop  dup 256 tls-recv dup 0> if  s\" ECHO: \" tls-send  tls-send  else 2drop then  tls-close  else  nip close-connection  then ;",
+                ": serve-c0  ( conn -- )  cbuf0 serve-buf ;",
+                ": serve-c1  ( conn -- )  cbuf1 serve-buf ;",
+                ": serve-one  ( -- )  4443 accept-connection dup tls-accept if  drop  ebuf 512 tls-recv dup 0> if  s\" ECHO: \" tls-send  ebuf swap tls-send  else drop then  tls-close  else  close-connection  then ;",
+                ": serve-conc  ( -- )  4443 accept-connection ['] serve-c0 spawn drop  4443 accept-connection ['] serve-c1 spawn drop ;",
                 f"4443 listen",
                 f"ed-seed ed-cert {len(ed_cert)} tls-set-ed25519",
-                ': run-tls-tests  serve-one  serve-one  md-sk md-cert ' + str(len(md_cert)) + ' tls-set-mldsa65  serve-one  ." TLS-TESTS-DONE" cr ;',
+                ': run-tls-tests  serve-one  serve-one  md-sk md-cert ' + str(len(md_cert)) + ' tls-set-mldsa65  serve-one  ed-seed ed-cert ' + str(len(ed_cert)) + ' tls-set-ed25519  serve-conc  ." TLS-TESTS-DONE" cr ;',
                 'task tls-task',
                 "' run-tls-tests tls-task start",
                 '." SERVER-READY" cr',
@@ -183,6 +188,23 @@ def main():
             assert "ML-DSA-65" in out3 or "mldsa65" in out3.lower(), f"Test 3 no ML-DSA-65:\n{out3}"
             assert "ECHO: Hello 100% Post-Quantum TLS 1.3!" in out3, f"Test 3 missing echo:\n{out3}"
             print("PASS Test 3: X25519MLKEM768 + ML-DSA-65 (100% End-to-End Post-Quantum TLS 1.3!)")
+
+            # ---- Test 4: Two concurrent TLS 1.3 clients simultaneously ----
+            print("Test 4: Two concurrent OpenSSL s_client connections simultaneously...")
+            cmd_c = [
+                "openssl", "s_client", "-connect", f"127.0.0.1:{port}",
+                "-tls1_3", "-groups", "X25519MLKEM768",
+                "-ciphersuites", "TLS_CHACHA20_POLY1305_SHA256", "-ign_eof",
+            ]
+            p1 = subprocess.Popen(cmd_c, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            p2 = subprocess.Popen(cmd_c, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            # Send to p2 first, then p1, while both sessions are simultaneously open
+            o2, _ = p2.communicate(b"Concurrent Client B\n", timeout=30)
+            o1, _ = p1.communicate(b"Concurrent Client A\n", timeout=30)
+            s1, s2 = o1.decode(errors="replace"), o2.decode(errors="replace")
+            assert "ECHO: Concurrent Client A" in s1, f"Test 4 Client A failed:\n{s1}"
+            assert "ECHO: Concurrent Client B" in s2, f"Test 4 Client B failed:\n{s2}"
+            print("PASS Test 4: Concurrent multi-client TLS 1.3 (zero cross-session interference)!")
 
             send_and_wait(proc, None, "TLS-TESTS-DONE", timeout=15.0)
             print("\nALL STAGE D END-TO-END TLS 1.3 TESTS PASSED!")

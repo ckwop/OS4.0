@@ -254,7 +254,7 @@ proofs-extract: $(GENERATED) $(GENERATED_VIRT) $(GENERATED_EC2) $(ASM_PRIMS_LEAN
 # build instead of holding the VM (#137).
 proofs: proofs-extract
 	cd proofs && LEAN_NUM_THREADS=1 timeout 5400 lake build OS4.Foots.NetTcp
-	cd proofs && LEAN_NUM_THREADS=2 timeout 5400 lake build OS4 OS4Virt OS4Ec2 OS4.Drivers OS4.Pools OS4.Parsers OS4.IpCheck OS4.Icmp OS4.Ports OS4.Passwords OS4.AuthBudget OS4.Crypto OS4.TlsCrypto OS4.Dhcp OS4.Ec2Boot OS4.AcpiPcie OS4.Nvme OS4.Entropy OS4.Ena OS4.FindConn OS4.NewConn OS4.Arp OS4.ConnPool OS4.LoopBounds OS4.VirtioQueue OS4.TcpState OS4.TcpSafety OS4.RecordCrash OS4.PrimAsm OS4.Sha256Asm OS4.Files OS4.ReadFootprint OS4.ReadFoots OS4.YieldEquiv OS4.MultiTask
+	cd proofs && LEAN_NUM_THREADS=2 timeout 5400 lake build OS4 OS4Virt OS4Ec2 OS4.Drivers OS4.Pools OS4.Parsers OS4.IpCheck OS4.Icmp OS4.Ports OS4.Passwords OS4.AuthBudget OS4.Crypto OS4.TlsCrypto OS4.TlsSafety OS4.TlsHardening OS4.TlsIsolation OS4.Dhcp OS4.Ec2Boot OS4.AcpiPcie OS4.Nvme OS4.Entropy OS4.Ena OS4.FindConn OS4.NewConn OS4.Arp OS4.ConnPool OS4.LoopBounds OS4.VirtioQueue OS4.TcpState OS4.TcpSafety OS4.RecordCrash OS4.PrimAsm OS4.Sha256Asm OS4.Files OS4.ReadFootprint OS4.ReadFoots OS4.YieldEquiv OS4.MultiTask
 
 # Platform-independent tests in tests/, platform-specific ones beside them.
 test-hosted: $(HOSTED)

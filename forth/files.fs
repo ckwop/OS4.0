@@ -128,7 +128,7 @@ variable fat-blk   -1 fat-blk !     \ which, or -1
   2 pick min >r  2 pick r@ cmove
   r> dup r> swap f-skip  /string true ;
 : f-read  ( addr u f -- u2 )  \ up to u bytes into addr; fewer at the end
-  over >r >r  begin dup if r@ f-step else false then while pause repeat
+  >r 0 max r>  over >r >r  begin dup if r@ f-step else false then while pause repeat
   nip r> drop r> swap - ;
 
 : lf-index  ( addr n -- i )  \ of the first line feed, or n
@@ -144,6 +144,7 @@ variable fat-blk   -1 fat-blk !     \ which, or -1
 \ A CR before the LF is dropped. When the buffer fills just after a CR, the LF
 \ may be the next byte: then it ends this line, not the next (defect 50).
 : f-line  ( addr u f -- u2 flag )
+  >r 0 max r>
   dup f.pos @ over f.size @ u< 0= if  drop 2drop 0 false exit  then
   >r over swap  begin dup if r@ line-step else false then while repeat
   0= >r  over -                                         ( addr n ) ( R: f full )
