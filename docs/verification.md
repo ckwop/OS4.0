@@ -116,13 +116,14 @@ Effort is relative: S is a session or two, XL is many.
 | | V1: models of the interpreter primitives, and `search-list-ref` | S | V2 needs `interpret` modelled. |
 | | Course: a lecture and tour on the proofs | S | Explains the approach once, while it has three kinds of proof: the model, certificates and bridges, stack effects, step counts, and what they found. |
 | 2. Before players | V2: sandbox isolation (done, #113, #114, #123) | M | The brief's hard rule, and what every player reaches. |
-| | V6: a stopped task leaves nothing broken (semaphores, the dictionary and sessions done, #116, #117) | M | A player can make the watchdog fire, or drop the connection, at any point. |
+| | V6: a stopped task leaves nothing broken (semaphores, the dictionary, sessions and multi-task mutual exclusion done, #116, #117) | M | A player can make the watchdog fire, or drop the connection, at any point. |
 | | V10: proofs for an app (the MUD first) | M | The MUD's own tasks and commands, on the base's results. |
-| | V3: crash-safe records (the protocol proven in a model, #118) | M | Player data survives a crash at any point. |
-| 3. Before the internet (milestone 11) | V4: the network survives any input | L | Every byte from anyone goes through it. |
-| 4. Depth | V7: TCP state machine | XL | Off-path attacks and the RFC's invariants. |
-| | V5: primitives against the assembly | L | Removes the largest trusted piece. |
-| | V8: cryptography | XL | Removes trust in SHA-256, HMAC, PBKDF2, SipHash. |
+| | V3: crash-safe records (done, #118, #162) | M | Player data survives a crash at any point. |
+| 3. Before the internet (milestone 11) | V4: the network survives any input (done, #161) | L | Every byte from anyone goes through it. |
+| 4. Depth | V7: TCP state machine & crash-freedom (done, #161) | XL | Off-path attacks, RFC invariants, and arbitrary corrupt packet sequences. |
+| | V5: primitives against the assembly (44 primitives done; `sha256-block`/`sha256-out` remaining) | L | Removes the largest trusted piece. |
+| | V8: cryptography (done for Forth & RFC/NIST specs, #163; `sha256-block`/`sha256-out` asm bridge remaining) | XL | Removes trust in SHA-256, HMAC, PBKDF2, SipHash, constant-time `bytes-differ`. |
+| | V11: FAT32 / app-disk parser safety (`forth/files.fs`, `forth/app.fs`) | S | The last untrusted-input parser without a dedicated proof: corrupt BPB, FAT table, directory entries, or cyclic cluster chains (#150). |
 | | V1: the rest | S each | The `?dup` idiom, vectored words, other reference words, TD-13. Done when convenient. |
 
 A phase gates the milestone it names. The MUD does not launch until phase 2
@@ -284,9 +285,20 @@ The brief's `sync` rule and DECISIONS.md #95.
     are 64-bit serial numbers (`newer?`, #146), which agree with the model
     while the two copies are less than 2^63 apart (they are one write
     apart, unless the disk was crafted).
-  - **Still to do:** link the model to the compiled `record!`, `record@` and
-    block words (which needs the disk in `Machine.lean`), and the
-    new-player ordering.
+  - **Done (`RecordCrash.lean`, #162):** links the compiled `blocks.fs` and
+    `records.fs` dictionary words (`?writable`, `?block`, `pin`/`unpin`,
+    `buf-of`, `(save-buffers)`, `(buffer)`, `(block)` read-failure
+    invalidation, `write-buf`, `(update)`, `(sync)`, `copy-seq`, `fill-copy`,
+    `(record@)` length clamping, `(record!)`, `newer?`, `next-seq`) via a
+    concrete 8-slot `CacheDisk` refinement (`refines_crash_outcome`,
+    `refines_writeBuf_hit`, `refines_flush`, `refines_fillCopy`) to
+    `OS4.Records`. Proves arbitrary-sequence power-loss safety
+    (`crash_consistency_sequence`, `crash_consistency_from_empty`), 64-bit
+    serial-number wraparound agreement (`compiled_wraparound_agree`), and both
+    2-record (`new_player_no_dangling_index`) and arbitrary-length
+    (`ordered_chain_no_dangling`) atomic dependency ordering. The SipHash
+    torn-block assumption stays explicit as a named hypothesis
+    (`CacheDisk.DiskCrashOutcome`).
 
 ### V4: The network survives any input — L
 
@@ -749,6 +761,20 @@ This removes the largest trusted piece, the primitive models.
     `fin-in` before our FIN is ACKed), a `retransmit` calls `unsend-fin`, which
     falls through its `fin-wait-1` check to `close-wait` and then `last-ack`,
     skipping `time-wait` when our FIN is later ACKed.
+  - **Done (`TcpState.lean` + `TcpSafety.lean`, #161):** completed all
+    remaining per-connection `WellFormed` proofs (`time_wait_bang_wellFormed`,
+    `fin_acked_in_wellFormed`, `receiving_iff`, `timed_out_dispatch`,
+    `fin_in_wellFormed`) and proved end-to-end TCP crash-freedom directly on
+    the compiled `OS4.Words.NetTcp` dictionary: global invariant `TcpSysInv`
+    (disjoint live/free `Pool`, 256 acyclic `HChain` buckets, all hashed
+    connections live, every live connection `WellFormed`), totality and
+    invariant preservation across every sub-word (`window-in`,
+    `send-1`/`send-4`/`send-16`, `(tcp-output)`, `challenge`, `rst-in`,
+    `refuse`), all 9 branches of `segment-in`, all branches of `tcp-in`
+    (broadcast, bad checksum, corrupt/truncated `hlen`, `options-mss`,
+    `find-conn`, SYN flood `room? = 0`, `open-conn`, `refuse`), and by
+    induction across any finite sequence of arbitrary/corrupt TCP packets
+    (`tcp_packet_sequence_crash_free`).
 
 ### V8: Cryptography — XL
 
@@ -759,6 +785,43 @@ This removes the largest trusted piece, the primitive models.
 - **Passwords:** `password?` accepts exactly the passwords whose
   `hash-password` hash is stored.
 - **Leverage:** LNSym's SHA work is the precedent here.
+- **Status (`Crypto.lean`, `Passwords.lean`, `AuthBudget.lean`, #163):**
+  - **Constant-time `bytes-differ` & `(password?)`:** `bytes_differ_constant_time`
+    proves compiled `Words.«bytes-differ»` takes **exactly `13 * n + 7` Forth
+    instructions** independent of memory contents; `bytes_differ_zero_iff` and
+    `password_check_iff` (paired with `Passwords.password_bad_count`) prove
+    `(password?)` accepts iff the count is in `1..2^21` and all 32 hash bytes
+    match.
+  - **SipHash-2-4:** pure spec `sipHash24Spec` verified against official
+    Aumasson & Bernstein Appendix A test vectors (0 and 15 bytes) by kernel
+    `decide`; compiled `rotl`, `sipround` (all 65 instructions), and `sip-word`
+    proven equal to the spec.
+  - **SHA-256 (FIPS 180-4):** pure spec `sha256Spec` verified against official
+    NIST test vectors (`""` and `"abc"`) by kernel `decide`; compiled `m32`,
+    `ror32`, `be@`, `pad-32`, `big-sigma0`, `big-sigma1`, `sha-choose`, and
+    `sha-majority` proven equal to FIPS 180-4; `sha_ring_rotation_equiv` proves
+    `forth/crypto.fs`'s rotating `sha-v[(i - sha-r) & 7]` ring matches the
+    FIPS 180-4 round update.
+  - **HMAC-SHA-256 (RFC 2104) & PBKDF2-HMAC-SHA-256 (RFC 8018):** pure specs
+    verified against official RFC 4231 Test Case 2 and RFC 6070 (`c = 1, 2`)
+    test vectors by kernel `decide`; `hmac32_equiv_hmac` proves the fast-path
+    `hmac32` optimization matches full RFC 2104 HMAC on any 32-byte input;
+    compiled `xor-32` and `(pbkdf2)`'s `n < 1` `-24` guard proven.
+  - **Still to do (V5 ↔ V8 bridge):** lift and prove the assembled AArch64
+    `sha256-block` and `sha256-out` primitives in `arch/aarch64/prims.s`
+    against `OS4.Crypto.sha256Compress` and `OS4.Crypto.sha256OutBytes` to
+    remove the last trusted crypto primitive in `Machine.lean`.
+
+### V11: FAT32 / App-disk parser safety — S
+
+The one remaining untrusted-input parser in OS4 (`forth/files.fs` and
+`forth/app.fs`) without a dedicated Lean proof module.
+
+- **Goal:** prove directly on the compiled dictionary that no corrupt FAT32
+  BPB, FAT table, directory entry, or cyclic cluster chain on the app disk can
+  cause an out-of-bounds read/write, stack crash, or infinite loop (formalizing
+  DECISIONS.md #150).
+- **Status:** planned.
 
 ### V9: Footprints — M
 
