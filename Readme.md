@@ -182,13 +182,13 @@ The verification track ([docs/verification.md](docs/verification.md)) runs besid
 | --- | --- | --- | --- |
 | | V0 | Spike: Lean definitions generated from the compiled dictionary | Done |
 | 1 | V1 | Proofs in the suite: every fixed stack effect proven compositionally; proofs in `make test`; coverage recorded and checked; reference definitions proven (all but `pick-ref`, which the model cannot state); stack overflow between checks bounded (TD-13) | Done |
-| 1 | V9 | Footprints: what each word may read and write, proven compositionally (all 903 write footprints done; read noninterference open) | In progress |
+| 1 | V9 | Footprints: all 903 write footprints (`Footprint`) + compositional read-set & read/write noninterference (`ReadFootprint`) for primitives, threads, parsers, and `bytes-differ` | Done |
 | 2 | V2 | Sandbox isolation: a sandboxed task runs only the exposed words and writes only its own memory, on the console or a session, for lines that finish or fail | Done |
 | 2 | V6 | Tasks: bounded steps (`Yield`), stopped-task cleanup (`Semaphores`, `Sessions`), multi-task mutual exclusion (`MultiTask`) | Done |
-| 2 | V10 | Proofs for an app: the MUD's tasks yield and its commands stay isolated | Not started |
+| 2 | V10 | Proofs for an app: the MUD's tasks yield and its commands stay isolated (in `os4-mud` repo) | Not started |
 | 2 | V3 | Crash-safe records: compiled `blocks.fs`/`records.fs`, 8-slot `CacheDisk` refinement, arbitrary power-loss induction, ordered dependency chains (`Records`, `RecordSeq`, `RecordCrash`) | Done |
 | 3 | V4 | The network survives any input: drivers, parsers, pools, loop bounds, VirtIO queues, DHCP, ENA, and end-to-end TCP crash-freedom (`TcpSafety`) | Done |
 | 4 | V7 | TCP state machine invariants, RFC 5961/793 off-path non-interference, arbitrary corrupt packet sequences (`TcpState`, `TcpSafety`) | Done |
-| 4 | V5 | Primitives proven against AArch64 assembly: all 44 modelled primitives done (`PrimAsm`); `sha256-block`/`sha256-out` bridge remaining | In progress |
-| 4 | V8 | Cryptography against its standards: constant-time `bytes-differ`, `(password?)`, SipHash-2-4, SHA-256, HMAC-SHA-256, PBKDF2 + 7 official test vectors (`Crypto`, `Passwords`, `AuthBudget`); `sha256-block`/`sha256-out` asm bridge remaining | In progress |
-| 4 | V11 | FAT32 / app-disk parser safety (`forth/files.fs`, `forth/app.fs`) | Planned |
+| 4 | V5 | Primitives proven against AArch64 assembly: all 46 primitives extracted from `kernel.o` and proven (`PrimAsm`, `Sha256Asm`) | Done |
+| 4 | V8 | Cryptography against its standards: constant-time `bytes-differ`, `(password?)`, SipHash-2-4, SHA-256, HMAC-SHA-256, PBKDF2 + 7 official test vectors + AArch64 `sha256-block`/`sha256-out` refinement (`Crypto`, `Sha256Asm`, `Passwords`, `AuthBudget`) | Done |
+| 4 | V11 | FAT32 / app-disk parser safety: BPB validation, cluster bounds & cycle termination, EOF/truncation guard, LFN bounds, handle double-close safety (`Files`) | Done |

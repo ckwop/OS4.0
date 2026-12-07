@@ -106,11 +106,24 @@ inductive Ins where
   | tbz (rt : Reg) (bit : Nat) (target : Nat)
   | bCond (cc : Cond) (target : Nat)
   | bCondTrap (cc : Cond) (err : Err)
+  -- Load/store pair (64-bit)
+  | ldp (rt1 rt2 rn : Reg) (off : Int)
+  | stp (rt1 rt2 rn : Reg) (off : Int)
+  -- 32-bit data processing (zero-extending result to 64 bits, ARMv8-A)
+  | mov32 (rd rn : Reg)
+  | rev32 (rd rn : Reg)
+  | ror32 (rd rn : Reg) (sh : Nat)
+  | eorRor32 (rd rn rm : Reg) (sh : Nat)
+  | eorLsr32 (rd rn rm : Reg) (sh : Nat)
+  | add32 (rd rn rm : Reg)
+  | and32 (rd rn rm : Reg)
+  | bic32 (rd rn rm : Reg)
+  | eor32 (rd rn rm : Reg)
   -- Barriers & inner-interpreter dispatch (`ldr x8, [x19], #8; br x8`)
   | dmb
   | dsb
   | next
-  deriving DecidableEq, Repr
+  deriving Repr
 
 /-- Concrete AArch64 machine state. -/
 structure State where
@@ -139,6 +152,17 @@ inductive StepRes where
   | cont (pc : Nat) (st : State)
   | done (st : State)
   | trap (err : Err) (st : State)
+
+/-- 32-bit byte-reverse (`REV Wd, Wn`, ARMv8-A C6.2.250). -/
+def rev32Val (w : BitVec 32) : BitVec 32 :=
+  ((w &&& 0xff#32) <<< 24) |||
+  (((w >>> 8) &&& 0xff#32) <<< 16) |||
+  (((w >>> 16) &&& 0xff#32) <<< 8) |||
+  ((w >>> 24) &&& 0xff#32)
+
+/-- 32-bit right rotation (`ROR Wd, Wn, #sh`, `0 < sh < 32`). -/
+def ror32Val (w : BitVec 32) (sh : Nat) : BitVec 32 :=
+  (w >>> sh) ||| (w <<< (32 - sh))
 
 /-- Single-instruction semantics. -/
 def step (pc : Nat) (st : State) : Ins → StepRes
@@ -242,6 +266,46 @@ def step (pc : Nat) (st : State) : Ins → StepRes
     .cont (if condHolds st.flags cc then target else pc + 1) st
   | .bCondTrap cc err =>
     if condHolds st.flags cc then .trap err st else .cont (pc + 1) st
+  | .ldp rt1 rt2 rn off =>
+    let addr := getReg st rn + BitVec.ofInt 64 off
+    let v1 := rd st.mem addr 8
+    let v2 := rd st.mem (addr + 8#64) 8
+    .cont (pc + 1) (setReg (setReg st rt1 v1) rt2 v2)
+  | .stp rt1 rt2 rn off =>
+    let addr := getReg st rn + BitVec.ofInt 64 off
+    let m1 := wr st.mem addr 8 (getReg st rt1)
+    let m2 := wr m1 (addr + 8#64) 8 (getReg st rt2)
+    .cont (pc + 1) { st with mem := m2 }
+  | .mov32 rd rn =>
+    .cont (pc + 1) (setReg st rd (((getReg st rn).setWidth 32).zeroExtend 64))
+  | .rev32 rd rn =>
+    .cont (pc + 1) (setReg st rd ((rev32Val ((getReg st rn).setWidth 32)).zeroExtend 64))
+  | .ror32 rd rn sh =>
+    .cont (pc + 1) (setReg st rd ((ror32Val ((getReg st rn).setWidth 32) sh).zeroExtend 64))
+  | .eorRor32 rd rn rm sh =>
+    let wn := (getReg st rn).setWidth 32
+    let wm := (getReg st rm).setWidth 32
+    .cont (pc + 1) (setReg st rd ((wn ^^^ ror32Val wm sh).zeroExtend 64))
+  | .eorLsr32 rd rn rm sh =>
+    let wn := (getReg st rn).setWidth 32
+    let wm := (getReg st rm).setWidth 32
+    .cont (pc + 1) (setReg st rd ((wn ^^^ (wm >>> sh)).zeroExtend 64))
+  | .add32 rd rn rm =>
+    let wn := (getReg st rn).setWidth 32
+    let wm := (getReg st rm).setWidth 32
+    .cont (pc + 1) (setReg st rd ((wn + wm).zeroExtend 64))
+  | .and32 rd rn rm =>
+    let wn := (getReg st rn).setWidth 32
+    let wm := (getReg st rm).setWidth 32
+    .cont (pc + 1) (setReg st rd ((wn &&& wm).zeroExtend 64))
+  | .bic32 rd rn rm =>
+    let wn := (getReg st rn).setWidth 32
+    let wm := (getReg st rm).setWidth 32
+    .cont (pc + 1) (setReg st rd ((wn &&& ~~~wm).zeroExtend 64))
+  | .eor32 rd rn rm =>
+    let wn := (getReg st rn).setWidth 32
+    let wm := (getReg st rm).setWidth 32
+    .cont (pc + 1) (setReg st rd ((wn ^^^ wm).zeroExtend 64))
   | .dmb => .cont (pc + 1) st
   | .dsb => .cont (pc + 1) st
   | .next => .done st

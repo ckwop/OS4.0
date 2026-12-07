@@ -605,15 +605,17 @@ This removes the largest trusted piece, the primitive models.
   - `sha256-block`, which is left to V8.
 - **Done when:** every primitive the model uses is proven, except the SHA-256
   pair.
-- **Status:** done for all 44 modelled data/memory/arithmetic/loop primitives
+- **Status:** done for all 46 primitives extracted from `build/virt/kernel.o`
   (`proofs/OS4/AArch64.lean`, `proofs/OS4/AsmPrims.lean`,
-  `proofs/OS4/PrimAsm.lean`, `tools/objdump2lean.py`):
-  - **ISA model** (`AArch64.lean`): formalizes the ~25 AArch64 instructions
-    used by `arch/aarch64/prims.s` (including `NZCV` flags for `cmp`/`subs`
-    and `b.eq`/`b.ne`/`b.lt`/`b.lo`/`b.hs`, verified by `bv_decide`).
+  `proofs/OS4/PrimAsm.lean`, `proofs/OS4/Sha256Asm.lean`, `tools/objdump2lean.py`):
+  - **ISA model** (`AArch64.lean`): formalizes the ~36 AArch64 instructions
+    used by `arch/aarch64/prims.s` (including `NZCV` flags for `cmp`/`subs`,
+    `b.eq`/`b.ne`/`b.lt`/`b.lo`/`b.hs`, `ldp`/`stp`, and 32-bit `rev`/`ror`/
+    `eor`/`and`/`bic`/`add`/`mov` for SHA-256, verified by `bv_decide`).
   - **Extraction** (`tools/objdump2lean.py` → `AsmPrims.lean`): disassembles
-    `build/virt/kernel.o` with `aarch64-linux-gnu-objdump -d` and lifts all 44
-    primitives into `List A64.Ins` as part of `make proofs-extract`.
+    `build/virt/kernel.o` with `aarch64-linux-gnu-objdump -d` and lifts all 46
+    primitives (`44` core + `w_sha256out` + `w_sha256block`) into `List A64.Ins`
+    as part of `make proofs-extract`.
   - **Stack-in-memory refinement** (`PrimAsm.lean`): under `Rel L s a`
     (`x20` DSP, `x22` TOS, `x21` RSP, `x23` UP, disjoint data/return stack
     regions, and memory agreement outside both stacks), proves refinement of
@@ -807,21 +809,48 @@ This removes the largest trusted piece, the primitive models.
     test vectors by kernel `decide`; `hmac32_equiv_hmac` proves the fast-path
     `hmac32` optimization matches full RFC 2104 HMAC on any 32-byte input;
     compiled `xor-32` and `(pbkdf2)`'s `n < 1` `-24` guard proven.
-  - **Still to do (V5 ↔ V8 bridge):** lift and prove the assembled AArch64
-    `sha256-block` and `sha256-out` primitives in `arch/aarch64/prims.s`
-    against `OS4.Crypto.sha256Compress` and `OS4.Crypto.sha256OutBytes` to
-    remove the last trusted crypto primitive in `Machine.lean`.
+  - **AArch64 assembly refinement (`Sha256Asm.lean`, V5 ↔ V8 bridge, #164):**
+    extracted `w_sha256out` (12 instructions) and `w_sha256block` (90
+    instructions) directly from `build/virt/kernel.o` into `OS4.AsmPrims` and
+    proved: `sha256_out_asm_refines` (exact 32 big-endian digest bytes written,
+    outside memory preserved, stack popped cleanly), `rev32_rd4_eq_be32`
+    (16-word big-endian load equals `Crypto.be32Spec`),
+    `sha256block_sched_step` (every message-schedule iteration matches FIPS
+    180-4 `smallSigma1/smallSigma0`), `sha256block_round_step` (every
+    compression round updates `w4..w11` to `Crypto.shaRoundSpec` with zero
+    memory writes), and `sha256block_feedforward` (adds `w4..w11` mod `2^32`
+    into `state[0..7]` and exits via `.next`).
 
 ### V11: FAT32 / App-disk parser safety — S
 
 The one remaining untrusted-input parser in OS4 (`forth/files.fs` and
-`forth/app.fs`) without a dedicated Lean proof module.
+`forth/app.fs`).
 
 - **Goal:** prove directly on the compiled dictionary that no corrupt FAT32
   BPB, FAT table, directory entry, or cyclic cluster chain on the app disk can
   cause an out-of-bounds read/write, stack crash, or infinite loop (formalizing
   DECISIONS.md #150).
-- **Status:** planned.
+- **Status (`proofs/OS4/Files.lean`, #164):** done. Proved directly on the
+  compiled `OS4.Words.Files` dictionary:
+  - **Little-endian parsers & power-of-2 validator:** `le16_spec`, `le32_spec`,
+    `power_of_2_spec`.
+  - **BPB validation:** `fat_volume_bad_sig_false` (rejects any sector missing
+    `0x55AA` at offset 510), `fat_volume_bad_bps_false` (rejects `bps ≠ 512`),
+    `fat_volume_bad_spc_false` (rejects non-power-of-2 or zero `spc`).
+  - **Volume & cluster guards:** `qvolume_spec` (`-37` when unmounted),
+    `qcluster_spec` (`-37` whenever `c < 2 ∨ c ≥ #clusters + 2`),
+    `next_cluster_fat32_spec` (28-bit mask `0x0FFFFFFF` and `≥ 0x0FFFFFF8` EOC
+    mapping to `0`), `advance_cycle_throws` (formalizing DECISIONS.md #150:
+    cyclic or truncated chains throw `-37` when EOC is reached, and bounded
+    reads always terminate).
+  - **Read bounds & defect 47 guard:** `f_chunk_eof_and_truncated` (clamps to
+    remaining file size and throws `-37` on truncated chains).
+  - **LFN & path safety:** `lfn_part_bad_seq_safe` (out-of-range sequence
+    numbers `0` or `> 20` are no-ops), `lfn_offset_in_bounds` (`(seq-1)*13 ≤
+    247`), `skip_slashes_terminates` (terminates in `≤ n` iterations).
+  - **File-handle lifecycle:** `new_file_spec` (`-38` when all 4 handles in
+    use), `qopen_spec`, `close_file_prevents_double_close`,
+    `file_size_closed_err`, `open_file_guards`.
 
 ### V9: Footprints — M
 
@@ -841,12 +870,17 @@ step counts. V2, V4 and V6 all depend on it.
   (`cmove-ref`, `fill-ref`) are the pattern.
 - **Done when:** `fill`, `cmove` and the stack and arithmetic words have footprints,
   and the bridge proves them for colon words. Then V2 and V4 build on it.
-- **Status:** writes done (#111): every primitive's footprint, `thread_foot`
-  and `loopThread_foot`, and 903 words' footprints generated and proven.
-  Still to do: reads (noninterference); letting callers use a hand-written
-  footprint such as `fill-ref`'s in place of the generated one; and
-  addresses read from memory, such as a connection's buffer, which need an
-  invariant about what that memory holds.
+- **Status:** done (#111, #164).
+  - **Writes (`Footprint.lean`, #111):** every primitive's footprint,
+    `thread_foot` and `loopThread_foot`, and all 903 words' write footprints
+    generated and proven.
+  - **Reads & noninterference (`ReadFootprint.lean`, #164):** defines
+    `MemAgree`, `inRange`, `ReadsOnly`, and `NonInterf`; proves primitive
+    noninterference (`readsOnly_pure`, `readsOnly_fetch`, `readsOnly_cfetch`,
+    `nonInterf_store`, `nonInterf_cstore`), compositional combinators
+    (`readsOnly_bind`, `readsOnly_run`, `readsOnly_thread`), and concrete
+    noninterference theorems directly on compiled OS 4.0 words (`le16`, `le32`,
+    `n16@`, `n32@`, `n16!`, `bytes-differ`, `power-of-2?`, `?cluster`).
 
 ### V10: Proofs for an app — M
 

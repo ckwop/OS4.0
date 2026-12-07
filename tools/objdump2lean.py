@@ -19,6 +19,8 @@ PRIMS = [
     "w_upfetch", "w_pdo", "w_i", "w_j", "w_unloop",
     # Bulk memory loops
     "w_cmove", "w_cmoveup", "w_fill",
+    # SHA-256 cryptography primitives (V5 <-> V8)
+    "w_sha256out", "w_sha256block",
 ]
 
 TRAP_MAP = {
@@ -120,8 +122,36 @@ def decode_prim(name, raw_insns):
             a, b = [x.strip() for x in ops.split(",")]
             if b.startswith("#"):
                 out.append(f".movImm {parse_reg(a)} {parse_imm(b)}#64")
+            elif a.startswith("w"):
+                out.append(f".mov32 {parse_reg(a)} {parse_reg(b)}")
             else:
                 out.append(f".mov {parse_reg(a)} {parse_reg(b)}")
+            continue
+        if mnem == "rev":
+            a, b = [x.strip() for x in ops.split(",")]
+            if not a.startswith("w"):
+                raise ValueError(f"{name}: only 32-bit rev supported: {ops}")
+            out.append(f".rev32 {parse_reg(a)} {parse_reg(b)}")
+            continue
+        if mnem == "ror":
+            parts = [x.strip() for x in ops.split(",")]
+            if not parts[0].startswith("w"):
+                raise ValueError(f"{name}: only 32-bit ror supported: {ops}")
+            out.append(f".ror32 {parse_reg(parts[0])} {parse_reg(parts[1])} {parse_imm(parts[2])}")
+            continue
+        if mnem == "bic":
+            parts = [x.strip() for x in ops.split(",")]
+            if not parts[0].startswith("w"):
+                raise ValueError(f"{name}: only 32-bit bic supported: {ops}")
+            out.append(f".bic32 {parse_reg(parts[0])} {parse_reg(parts[1])} {parse_reg(parts[2])}")
+            continue
+        if mnem in ("ldp", "stp"):
+            m = re.fullmatch(r"x(\d+),\s*x(\d+),\s*\[x(\d+)(?:,\s*(#-?(?:0x)?[0-9a-f]+))?\]", ops)
+            if not m:
+                raise ValueError(f"{name}: unrecognized {mnem} operand {ops}")
+            rt1, rt2, rn = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            off = parse_imm(m.group(4)) if m.group(4) else 0
+            out.append(f".{mnem} {rt1} {rt2} {rn} ({off})")
             continue
         if mnem == "mvn":
             a, b = [x.strip() for x in ops.split(",")]
@@ -129,7 +159,18 @@ def decode_prim(name, raw_insns):
             continue
         if mnem in ("add", "sub", "subs", "orr", "and", "eor", "mul", "umulh", "sdiv", "lsl", "lsr", "asr"):
             parts = [x.strip() for x in ops.split(",")]
+            is_w = parts[0].startswith("w")
             rd, rn, op2 = parse_reg(parts[0]), parse_reg(parts[1]), parts[2]
+            if len(parts) == 4 and is_w and mnem == "eor":
+                rm = parse_reg(op2)
+                sh_tok = parts[3]
+                if sh_tok.startswith("ror "):
+                    out.append(f".eorRor32 {rd} {rn} {rm} {parse_imm(sh_tok[4:])}")
+                    continue
+                if sh_tok.startswith("lsr "):
+                    out.append(f".eorLsr32 {rd} {rn} {rm} {parse_imm(sh_tok[4:])}")
+                    continue
+                raise ValueError(f"{name}: unsupported shifted eor {ops}")
             if op2.startswith("#"):
                 imm = parse_imm(op2)
                 if mnem == "add":
@@ -148,6 +189,9 @@ def decode_prim(name, raw_insns):
                     out.append(f".asrImm {rd} {rn} {imm}")
                 else:
                     raise ValueError(f"{name}: unsupported imm op {mnem} {ops}")
+            elif is_w and mnem in ("add", "and", "eor"):
+                rm = parse_reg(op2)
+                out.append(f".{mnem}32 {rd} {rn} {rm}")
             else:
                 rm = parse_reg(op2)
                 out.append(f".{mnem} {rd} {rn} {rm}")
