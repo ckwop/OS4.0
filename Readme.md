@@ -31,7 +31,17 @@ docker run --rm -it -v "${PWD}:/src" os4 make run-hosted  # the same Forth as a 
 
 Booting takes about ten seconds: UEFI firmware, then Limine, then the OS. Leave with `bye`, Ctrl-D on an empty line, or Ctrl-A then x.
 
-Make targets (run inside the container): `build` (the default), `image`, `data`, `app`, `run`, `run-hosted`, `test`, `test-hosted`, `test-virt`, `test-app`, `proofs` and `clean`.
+Make targets (run inside the container): `build` (the default), `image`, `image-ec2`, `image-ec2-gpt`, `data`, `app`, `run`, `run-hosted`, `run-ec2-qemu`, `test`, `test-hosted`, `test-virt`, `test-ec2-qemu`, `test-app`, `proofs` and `clean`.
+
+### EC2 (Graviton AMI)
+
+OS 4.0 builds a native AArch64 UEFI image for AWS Graviton (`t4g.*`) with ACPI, GICv3, PCIe NVMe, RNDR/jitter entropy, DHCPv4, and Amazon ENA networking:
+
+```powershell
+.\tools\ec2-setup.ps1 -DryRun                                # build 1 GiB GPT image & verify offline (~2.5 MiB non-zero)
+.\tools\ec2-setup.ps1 -Profile os4 -Region eu-west-2         # set up AWS CLI/SSO/SG, upload EBS Direct snapshot, register AMI & launch t4g.nano
+.\tools\ec2-setup.ps1 -Profile os4 -Region eu-west-2 -Cleanup  # terminate all Project=os4 instances (-AllAmis also deletes AMIs/snapshots)
+```
 
 ### Blocks
 
@@ -163,7 +173,7 @@ Each milestone is done when its acceptance test passes in the Docker image.
 | 9c | The course: narrated lectures on how the base is put together (`docs/course`), code tours (`.tours`), checked against the code by `make test` | Done |
 | 10 | MUD engine (in its own repository, `os4-mud`, as the first application). Phase 1: rooms, items, mobs and doors from area files on the app disk; players, passwords, inventories, credits, wearing on the data disk; say mode; colour. Phase 2 (combat, experience, mob scripts, shops, building) is parked | Phase 1 done |
 | 11 | Fargate deployment | Skipped (DECISIONS.md #151) |
-| 12 | EC2 AMI: the 1.0 release, due 2026-12-01 ([docs/release-plan.md](docs/release-plan.md)) | Not started |
+| 12 | EC2 AMI: the 1.0 release ([docs/release-plan.md](docs/release-plan.md)) | In progress (Stages 1–4 done; Stage 5 live `t4g` boot ready) |
 | 13 | x86-64 port | Not started |
 
 The verification track ([docs/verification.md](docs/verification.md)) runs beside these and strengthens the base. Its roadmap runs in phases. Foundations come first (proof speed, footprints). Then what players reach comes before the MUD launches (V2, V6's stopped tasks, V10, V3), and the network before milestone 11 (V4). The rest removes trust.
@@ -172,12 +182,13 @@ The verification track ([docs/verification.md](docs/verification.md)) runs besid
 | --- | --- | --- | --- |
 | | V0 | Spike: Lean definitions generated from the compiled dictionary | Done |
 | 1 | V1 | Proofs in the suite: every fixed stack effect proven compositionally; proofs in `make test`; coverage recorded and checked; reference definitions proven (all but `pick-ref`, which the model cannot state); stack overflow between checks bounded (TD-13) | Done |
-| 1 | V9 | Footprints: what each word may read and write, proven compositionally (writes done) | In progress |
+| 1 | V9 | Footprints: what each word may read and write, proven compositionally (all 903 write footprints done; read noninterference open) | In progress |
 | 2 | V2 | Sandbox isolation: a sandboxed task runs only the exposed words and writes only its own memory, on the console or a session, for lines that finish or fail | Done |
-| 2 | V6 | Tasks: the system tasks pause within bounded steps (done); a stopped task leaves nothing broken; mutual exclusion, lock discipline | In progress |
+| 2 | V6 | Tasks: bounded steps (`Yield`), stopped-task cleanup (`Semaphores`, `Sessions`), multi-task mutual exclusion (`MultiTask`) | Done |
 | 2 | V10 | Proofs for an app: the MUD's tasks yield and its commands stay isolated | Not started |
-| 2 | V3 | Crash-safe records: after a crash, `record@` gives the old record or the new one | Not started |
-| 3 | V4 | The network survives any input: the receive ring stays supplied, parsers read only the frame and write only their buffers, pools stay whole (the drivers' copies and ring stores done) | In progress |
-| 4 | V7 | TCP state machine invariants, off-path attacks | Not started |
-| 4 | V5 | Primitives proven against the assembly | Not started |
-| 4 | V8 | Cryptography against its standards | Not started |
+| 2 | V3 | Crash-safe records: compiled `blocks.fs`/`records.fs`, 8-slot `CacheDisk` refinement, arbitrary power-loss induction, ordered dependency chains (`Records`, `RecordSeq`, `RecordCrash`) | Done |
+| 3 | V4 | The network survives any input: drivers, parsers, pools, loop bounds, VirtIO queues, DHCP, ENA, and end-to-end TCP crash-freedom (`TcpSafety`) | Done |
+| 4 | V7 | TCP state machine invariants, RFC 5961/793 off-path non-interference, arbitrary corrupt packet sequences (`TcpState`, `TcpSafety`) | Done |
+| 4 | V5 | Primitives proven against AArch64 assembly: all 44 modelled primitives done (`PrimAsm`); `sha256-block`/`sha256-out` bridge remaining | In progress |
+| 4 | V8 | Cryptography against its standards: constant-time `bytes-differ`, `(password?)`, SipHash-2-4, SHA-256, HMAC-SHA-256, PBKDF2 + 7 official test vectors (`Crypto`, `Passwords`, `AuthBudget`); `sha256-block`/`sha256-out` asm bridge remaining | In progress |
+| 4 | V11 | FAT32 / app-disk parser safety (`forth/files.fs`, `forth/app.fs`) | Planned |
