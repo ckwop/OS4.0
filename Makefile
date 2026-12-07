@@ -64,7 +64,7 @@ TESTS   := python3 tools/run-tests.py --disks /tmp/os4-test-disks --setup "$(TES
 TEST_HOSTED = --cmd "$(CONSOLE) $(call HOSTED_CMD,{disk}$(comma){appdisk},{port} {peerport})"
 TEST_VIRT   = --cmd "$(CONSOLE) $(call VIRT_CMD,{disk},$(NET_TEST),{appdisk})"
 
-.PHONY: all build build-ec2 image image-ec2 data app run run-hosted run-ec2-qemu run-tap proofs proofs-extract test test-hosted test-virt test-ec2-qemu test-app check-course ping-check tcp-check clean FORCE
+.PHONY: all build build-ec2 image image-ec2 data app run run-hosted run-ec2-qemu run-tap proofs proofs-extract test test-hosted test-virt test-ec2-qemu test-app check-course ping-check tcp-check tls-check clean FORCE
 
 all: build
 
@@ -254,7 +254,7 @@ proofs-extract: $(GENERATED) $(GENERATED_VIRT) $(GENERATED_EC2) $(ASM_PRIMS_LEAN
 # build instead of holding the VM (#137).
 proofs: proofs-extract
 	cd proofs && LEAN_NUM_THREADS=1 timeout 5400 lake build OS4.Foots.NetTcp
-	cd proofs && LEAN_NUM_THREADS=2 timeout 5400 lake build OS4 OS4Virt OS4Ec2 OS4.Drivers OS4.Pools OS4.Parsers OS4.IpCheck OS4.Icmp OS4.Ports OS4.Passwords OS4.AuthBudget OS4.Crypto OS4.Dhcp OS4.Ec2Boot OS4.AcpiPcie OS4.Nvme OS4.Entropy OS4.Ena OS4.FindConn OS4.NewConn OS4.Arp OS4.ConnPool OS4.LoopBounds OS4.VirtioQueue OS4.TcpState OS4.TcpSafety OS4.RecordCrash OS4.PrimAsm OS4.Sha256Asm OS4.Files OS4.ReadFootprint OS4.ReadFoots OS4.YieldEquiv OS4.MultiTask
+	cd proofs && LEAN_NUM_THREADS=2 timeout 5400 lake build OS4 OS4Virt OS4Ec2 OS4.Drivers OS4.Pools OS4.Parsers OS4.IpCheck OS4.Icmp OS4.Ports OS4.Passwords OS4.AuthBudget OS4.Crypto OS4.TlsCrypto OS4.Dhcp OS4.Ec2Boot OS4.AcpiPcie OS4.Nvme OS4.Entropy OS4.Ena OS4.FindConn OS4.NewConn OS4.Arp OS4.ConnPool OS4.LoopBounds OS4.VirtioQueue OS4.TcpState OS4.TcpSafety OS4.RecordCrash OS4.PrimAsm OS4.Sha256Asm OS4.Files OS4.ReadFootprint OS4.ReadFoots OS4.YieldEquiv OS4.MultiTask
 
 # Platform-independent tests in tests/, platform-specific ones beside them.
 test-hosted: $(HOSTED)
@@ -291,6 +291,13 @@ ping-check: $(BOOT_IMG) $(DATA_IMG) $(APP_IMG)
 # The OS's TCP against a real stack: the host's, through user networking.
 tcp-check: $(BOOT_IMG) $(DATA_IMG) $(APP_IMG)
 	OS4_PEER="python3 tools/tcp-check.py" $(CONSOLE) $(call VIRT_CMD,$(DATA_IMG),$(NET_USER),$(APP_IMG)) < tools/tcp-check.in
+
+# Hybrid Post-Quantum TLS 1.3 KATs + live OpenSSL 3.5.7 end-to-end tests.
+tls-check: $(HOSTED) $(BOOT_IMG)
+	python3 tools/test-tls-stageA.py
+	python3 tools/test-tls-stageB.py
+	python3 tools/test-tls-stageC.py
+	python3 tools/test-tls-stageD.py
 
 clean:
 	rm -rf $(BUILD) tests/*.actual tests/*/*.actual

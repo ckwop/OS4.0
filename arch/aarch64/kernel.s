@@ -197,6 +197,13 @@ boot_files:
 	bootfile "forth/sandbox.fs"
 	bootfile "forth/files.fs"
 	bootfile "forth/net/repl.fs"
+	bootfile "forth/tls/keccak.fs"
+	bootfile "forth/tls/chacha.fs"
+	bootfile "forth/tls/x25519.fs"
+	bootfile "forth/tls/mlkem.fs"
+	bootfile "forth/tls/ed25519.fs"
+	bootfile "forth/tls/mldsa.fs"
+	bootfile "forth/tls/tls13.fs"
 	bootfile "forth/app.fs"
 	bootfile "forth/start.fs"	// last: starts the Forth QUIT loop
 boot_files_end:
