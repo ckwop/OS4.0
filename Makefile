@@ -115,6 +115,12 @@ $(BOOT_EC2): $(KERNEL_EC2) $(ARCH)/limine.conf
 	mcopy -i $@ $(ARCH)/limine.conf ::/boot/
 	mcopy -i $@ $(KERNEL_EC2) ::/boot/kernel.elf
 
+EC2_DISK := $(BUILD)/ec2-disk.img
+image-ec2-gpt: $(EC2_DISK)
+
+$(EC2_DISK): $(BOOT_EC2) tools/make-gpt.py
+	python3 tools/make-gpt.py $(BOOT_EC2) $@ 1024
+
 run-ec2-qemu: $(BOOT_EC2)
 	@$(EC2_CMD)
 
