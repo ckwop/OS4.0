@@ -835,4 +835,591 @@ theorem sha256block_feedforward (stAddr : Cell)
     rw [hrdo 7 6 (by omega) (by omega) (by omega), rd_wr_same]
   · simp only [st4, m4, rd_wr_same, h7v]
 
+-- ============================================================================
+-- 4. End-to-End `w_sha256block` Refinement (`A64.run` ↔ `Crypto.sha256Compress`)
+-- ============================================================================
+
+/-- Memory disjointness between the 4 buffers passed to `w_sha256block`:
+`blkAddr` (64 B), `stAddr` (64 B = 8 cells), `wAddr` (256 B = 64 words), `kAddr` (512 B = 64 cells). -/
+structure Sha256BlockLayout (blkAddr stAddr wAddr kAddr : Cell) : Prop where
+  w_disj : ∀ i j : Nat, i < 64 → j < 64 → i ≠ j →
+    4#64 ≤ (wAddr + BitVec.ofNat 64 (j * 4)) - (wAddr + BitVec.ofNat 64 (i * 4)) ∧
+    4#64 ≤ (wAddr + BitVec.ofNat 64 (i * 4)) - (wAddr + BitVec.ofNat 64 (j * 4))
+  w_blk_disj : ∀ i j : Nat, i < 64 → j < 16 →
+    4#64 ≤ (blkAddr + BitVec.ofNat 64 (j * 4)) - (wAddr + BitVec.ofNat 64 (i * 4)) ∧
+    4#64 ≤ (wAddr + BitVec.ofNat 64 (i * 4)) - (blkAddr + BitVec.ofNat 64 (j * 4))
+  w_st_disj : ∀ i j : Nat, i < 64 → j < 8 →
+    4#64 ≤ (stAddr + BitVec.ofNat 64 (j * 8)) - (wAddr + BitVec.ofNat 64 (i * 4)) ∧
+    8#64 ≤ (wAddr + BitVec.ofNat 64 (i * 4)) - (stAddr + BitVec.ofNat 64 (j * 8))
+  w_k_disj : ∀ i j : Nat, i < 64 → j < 64 →
+    4#64 ≤ (kAddr + BitVec.ofNat 64 (j * 8)) - (wAddr + BitVec.ofNat 64 (i * 4)) ∧
+    8#64 ≤ (wAddr + BitVec.ofNat 64 (i * 4)) - (kAddr + BitVec.ofNat 64 (j * 8))
+  st_disj : ∀ i j : Nat, i < 8 → j < 8 → i ≠ j →
+    8#64 ≤ (stAddr + BitVec.ofNat 64 (j * 8)) - (stAddr + BitVec.ofNat 64 (i * 8)) ∧
+    8#64 ≤ (stAddr + BitVec.ofNat 64 (i * 8)) - (stAddr + BitVec.ofNat 64 (j * 8))
+
+private theorem range_map_add_succ (rem k : Nat) :
+    (List.range (rem + 1)).map (· + k) = k :: (List.range rem).map (· + (k + 1)) := by
+  rw [List.range_succ_eq_map, List.map_cons, List.map_map]
+  simp only [Nat.zero_add]
+  congr 1
+  apply List.map_congr_left
+  intro x _
+  simp only [Function.comp]
+  omega
+
+/-- Phase 1: Prologue (PC 0..8, 9 instructions) pops `(blk, st, w, k)` into `x0..x3`. -/
+private theorem sha256block_prologue (st : A64.State) (blkAddr stAddr wAddr kAddr nextTos : Cell)
+    (htos : getReg st 22 = kAddr)
+    (h1 : rd st.mem (getReg st 20) 8 = wAddr)
+    (h2 : rd st.mem (getReg st 20 + 8#64) 8 = stAddr)
+    (h3 : rd st.mem (getReg st 20 + 16#64) 8 = blkAddr)
+    (h4 : rd st.mem (getReg st 20 + 24#64) 8 = nextTos) :
+    ∀ d, ∃ st0,
+      A64.run AsmPrims.w_sha256block (d + 9) 0 st = A64.run AsmPrims.w_sha256block d 9 st0 ∧
+      st0.mem = st.mem ∧
+      getReg st0 0 = blkAddr ∧ getReg st0 1 = stAddr ∧
+      getReg st0 2 = wAddr ∧ getReg st0 3 = kAddr ∧
+      getReg st0 12 = 0#64 ∧
+      getReg st0 20 = getReg st 20 + 32#64 ∧
+      getReg st0 21 = getReg st 21 ∧
+      getReg st0 22 = nextTos ∧
+      getReg st0 23 = getReg st 23 := by
+  intro d
+  have hr22 : st.regs 22 = kAddr := by simpa [getReg] using htos
+  have hr20_0 : rd st.mem (st.regs 20) 8 = wAddr := by simpa [getReg] using h1
+  have hr20_8 : rd st.mem (st.regs 20 + 8#64) 8 = stAddr := by simpa [getReg] using h2
+  have hr20_16 : rd st.mem (st.regs 20 + 16#64) 8 = blkAddr := by simpa [getReg] using h3
+  have hr20_24 : rd st.mem (st.regs 20 + 24#64) 8 = nextTos := by simpa [getReg] using h4
+  have ha16 : st.regs 20 + 8#64 + 8#64 = st.regs 20 + 16#64 := by bv_omega
+  have ha24 : st.regs 20 + 16#64 + 8#64 = st.regs 20 + 24#64 := by bv_omega
+  have ha32 : st.regs 20 + 24#64 + 8#64 = st.regs 20 + 32#64 := by bv_omega
+  let st0 : A64.State :=
+    { regs := fun r =>
+        if r = 12 then 0#64
+        else if r = 22 then nextTos
+        else if r = 20 then st.regs 20 + 32#64
+        else if r = 0 then blkAddr
+        else if r = 1 then stAddr
+        else if r = 2 then wAddr
+        else if r = 3 then kAddr
+        else st.regs r
+      mem := st.mem
+      flags := st.flags }
+  refine ⟨st0, ?_, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [run_step _ (d + 8) 0 st _ rfl]; simp only [A64.step, getReg, setReg, hr22,
+      show (22 : A64.Reg) ≠ 31 by decide, show (3 : A64.Reg) ≠ 31 by decide, ite_false]
+    rw [run_step _ (d + 7) 1 _ _ rfl]; simp only [A64.step, getReg, setReg, hr20_0, show BitVec.ofInt 64 8 = 8#64 from rfl,
+      show (20 : A64.Reg) ≠ 31 by decide, show (22 : A64.Reg) ≠ 31 by decide, show (20 : A64.Reg) ≠ 3 by decide, ite_false]
+    rw [run_step _ (d + 6) 2 _ _ rfl]; simp only [A64.step, getReg, setReg,
+      show (2 : A64.Reg) ≠ 31 by decide, show (22 : A64.Reg) ≠ 31 by decide, ite_true, ite_false]
+    rw [run_step _ (d + 5) 3 _ _ rfl]; simp only [A64.step, getReg, setReg, hr20_8, ha16, show BitVec.ofInt 64 8 = 8#64 from rfl,
+      show (20 : A64.Reg) ≠ 31 by decide, show (22 : A64.Reg) ≠ 31 by decide,
+      show (20 : A64.Reg) ≠ 2 by decide, show (20 : A64.Reg) ≠ 22 by decide, ite_true, ite_false]
+    rw [run_step _ (d + 4) 4 _ _ rfl]; simp only [A64.step, getReg, setReg,
+      show (1 : A64.Reg) ≠ 31 by decide, show (22 : A64.Reg) ≠ 31 by decide, ite_true, ite_false]
+    rw [run_step _ (d + 3) 5 _ _ rfl]; simp only [A64.step, getReg, setReg, hr20_16, ha24, show BitVec.ofInt 64 8 = 8#64 from rfl,
+      show (20 : A64.Reg) ≠ 31 by decide, show (22 : A64.Reg) ≠ 31 by decide,
+      show (20 : A64.Reg) ≠ 1 by decide, show (20 : A64.Reg) ≠ 22 by decide, ite_true, ite_false]
+    rw [run_step _ (d + 2) 6 _ _ rfl]; simp only [A64.step, getReg, setReg,
+      show (0 : A64.Reg) ≠ 31 by decide, show (22 : A64.Reg) ≠ 31 by decide, ite_true, ite_false]
+    rw [run_step _ (d + 1) 7 _ _ rfl]; simp only [A64.step, getReg, setReg, hr20_24, ha32, show BitVec.ofInt 64 8 = 8#64 from rfl,
+      show (20 : A64.Reg) ≠ 31 by decide, show (22 : A64.Reg) ≠ 31 by decide,
+      show (20 : A64.Reg) ≠ 0 by decide, show (20 : A64.Reg) ≠ 22 by decide, ite_true, ite_false]
+    rw [run_step _ d 8 _ _ rfl]; simp only [A64.step, getReg, setReg,
+      show (12 : A64.Reg) ≠ 31 by decide, show (8 + 1 : Nat) = 9 from rfl, ite_false]
+    congr 1
+    simp only [st0]
+    congr 1
+    funext r
+    by_cases h12 : r = 12 <;> by_cases h22 : r = 22 <;> by_cases h20 : r = 20 <;>
+      by_cases h0 : r = 0 <;> by_cases h1 : r = 1 <;> by_cases h2 : r = 2 <;>
+      by_cases h3 : r = 3 <;> simp [h12, h22, h20, h0, h1, h2, h3]
+  · simp [st0, getReg]
+  · simp [st0, getReg]
+  · simp [st0, getReg]
+  · simp [st0, getReg]
+  · simp [st0, getReg]
+  · simp [st0, getReg]
+  · simp [st0, getReg]
+  · simp [st0, getReg]
+  · simp [st0, getReg]
+
+/-- Phase 2: Loop 1 (PC 9..14, `6 * 16 = 96` instructions) loads 16 big-endian words into `wAddr[0..15]`. -/
+private theorem sha256block_load_loop (blkAddr stAddr wAddr kAddr : Cell)
+    (lay : Sha256BlockLayout blkAddr stAddr wAddr kAddr)
+    (blkWords : Nat → BitVec 32) :
+    ∀ (rem i : Nat) (st : A64.State) (d : Nat),
+      i + rem = 16 → rem > 0 →
+      getReg st 0 = blkAddr → getReg st 1 = stAddr →
+      getReg st 2 = wAddr → getReg st 3 = kAddr →
+      getReg st 12 = BitVec.ofNat 64 i →
+      (∀ j < 16, rev32Val ((rd st.mem (blkAddr + BitVec.ofNat 64 (j * 4)) 4).setWidth 32) = blkWords j) →
+      (∀ j < i, (rd st.mem (wAddr + BitVec.ofNat 64 (j * 4)) 4).setWidth 32 = blkWords j) →
+      ∃ st', A64.run AsmPrims.w_sha256block (d + 6 * rem) 9 st = A64.run AsmPrims.w_sha256block d 15 st' ∧
+        getReg st' 0 = blkAddr ∧ getReg st' 1 = stAddr ∧
+        getReg st' 2 = wAddr ∧ getReg st' 3 = kAddr ∧
+        getReg st' 12 = 16#64 ∧
+        getReg st' 20 = getReg st 20 ∧ getReg st' 21 = getReg st 21 ∧
+        getReg st' 22 = getReg st 22 ∧ getReg st' 23 = getReg st 23 ∧
+        (∀ j < 16, (rd st'.mem (wAddr + BitVec.ofNat 64 (j * 4)) 4).setWidth 32 = blkWords j) ∧
+        (∀ j < 8, rd st'.mem (stAddr + BitVec.ofNat 64 (j * 8)) 8 = rd st.mem (stAddr + BitVec.ofNat 64 (j * 8)) 8) ∧
+        (∀ j < 64, rd st'.mem (kAddr + BitVec.ofNat 64 (j * 8)) 8 = rd st.mem (kAddr + BitVec.ofNat 64 (j * 8)) 8) := by
+  intro rem
+  induction rem with
+  | zero => intro _ _ _ _ h; omega
+  | succ rem ih =>
+    intro i st d hi _ hx0 hx1 hx2 hx3 hx12 hblk hw
+    have hi16 : i < 16 := by omega
+    have hsh2 : BitVec.ofNat 64 i <<< 2 = BitVec.ofNat 64 (i * 4) := by bv_omega
+    have hi1 : BitVec.ofNat 64 i + 1#64 = BitVec.ofNat 64 (i + 1) := by bv_omega
+    have hwi : rev32Val ((rd st.mem (blkAddr + BitVec.ofNat 64 (i * 4)) 4).setWidth 32) = blkWords i := hblk i hi16
+    have hx0' : st.regs 0 = blkAddr := by simpa [getReg] using hx0
+    have hx2' : st.regs 2 = wAddr := by simpa [getReg] using hx2
+    have hx12' : st.regs 12 = BitVec.ofNat 64 i := by simpa [getReg] using hx12
+    let m1 := wr st.mem (wAddr + BitVec.ofNat 64 (i * 4)) 4 (ze (blkWords i))
+    let st1 : A64.State :=
+      { regs := (setReg (setReg (setReg st 13 (rd st.mem (blkAddr + BitVec.ofNat 64 (i * 4)) 4))
+                  13 (ze (blkWords i))) 12 (BitVec.ofNat 64 (i + 1))).regs
+        mem := m1
+        flags := subFlags (BitVec.ofNat 64 (i + 1)) 16#64 }
+    have hstep6 : ∀ f0, A64.run AsmPrims.w_sha256block (f0 + 6) 9 st =
+        A64.run AsmPrims.w_sha256block f0 (if (BitVec.ofNat 64 (i + 1)).ult 16#64 then 9 else 15) st1 := by
+      intro f0
+      rw [run_step _ (f0 + 5) 9 st _ rfl]; simp only [A64.step, getReg, setReg, hx0', hx12', hsh2,
+        show (0 : A64.Reg) ≠ 31 by decide, show (12 : A64.Reg) ≠ 31 by decide, ite_false]
+      rw [run_step _ (f0 + 4) 10 _ _ rfl]; simp only [A64.step, getReg, setReg, hwi,
+        show (13 : A64.Reg) ≠ 31 by decide, ite_true, ite_false]
+      rw [run_step _ (f0 + 3) 11 _ _ rfl]; simp only [A64.step, getReg, setReg, hx2', hx12', hsh2,
+        show (2 : A64.Reg) ≠ 31 by decide, show (12 : A64.Reg) ≠ 31 by decide, show (13 : A64.Reg) ≠ 31 by decide,
+        show (2 : A64.Reg) ≠ 13 by decide, show (12 : A64.Reg) ≠ 13 by decide, ite_true, ite_false]
+      rw [run_step _ (f0 + 2) 12 _ _ rfl]; simp only [A64.step, getReg, setReg, hx12', hi1,
+        show (12 : A64.Reg) ≠ 31 by decide, show (12 : A64.Reg) ≠ 13 by decide, ite_false]
+      rw [run_step _ (f0 + 1) 13 _ _ rfl]; simp only [A64.step, getReg, setReg,
+        show (12 : A64.Reg) ≠ 31 by decide, ite_true, ite_false]
+      rw [run_step _ f0 14 _ _ rfl]; simp only [A64.step, condHolds_subFlags_lo,
+        show (14 + 1 : Nat) = 15 from rfl]
+      rfl
+    have hst1_st : ∀ j < 8, rd m1 (stAddr + BitVec.ofNat 64 (j * 8)) 8 = rd st.mem (stAddr + BitVec.ofNat 64 (j * 8)) 8 := by
+      intro j hj; have hd := lay.w_st_disj i j (by omega) hj; exact rd8_wr4_other _ _ _ _ hd.1 hd.2
+    have hst1_k : ∀ j < 64, rd m1 (kAddr + BitVec.ofNat 64 (j * 8)) 8 = rd st.mem (kAddr + BitVec.ofNat 64 (j * 8)) 8 := by
+      intro j hj; have hd := lay.w_k_disj i j (by omega) hj; exact rd8_wr4_other _ _ _ _ hd.1 hd.2
+    have hst1_w : ∀ j < i + 1, (rd m1 (wAddr + BitVec.ofNat 64 (j * 4)) 4).setWidth 32 = blkWords j := by
+      intro j hj
+      by_cases hji : j = i
+      · subst hji; simp only [m1, rd4_wr4_same, setWidth_ze]
+      · have hd := lay.w_disj i j (by omega) (by omega) (by omega)
+        simp only [m1, rd4_wr4_other _ _ _ _ hd.1 hd.2]
+        exact hw j (by omega)
+    by_cases hlast : rem = 0
+    · subst hlast
+      have hi15 : i = 15 := by omega
+      subst hi15
+      have hult : (BitVec.ofNat 64 (15 + 1)).ult 16#64 = false := by decide
+      refine ⟨st1, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hst1_w, hst1_st, hst1_k⟩
+      · simpa [hult] using hstep6 d
+      · simp [st1, getReg, setReg]; exact hx0
+      · simp [st1, getReg, setReg]; exact hx1
+      · simp [st1, getReg, setReg]; exact hx2
+      · simp [st1, getReg, setReg]; exact hx3
+      · simp [st1, getReg, setReg]
+      · simp [st1, getReg, setReg]
+      · simp [st1, getReg, setReg]
+      · simp [st1, getReg, setReg]
+      · simp [st1, getReg, setReg]
+    · have hult : (BitVec.ofNat 64 (i + 1)).ult 16#64 = true := by
+        simp only [BitVec.ult, BitVec.toNat_ofNat, decide_eq_true_eq]
+        rw [Nat.mod_eq_of_lt (by omega)]; omega
+      have hblk1 : ∀ j < 16, rev32Val ((rd st1.mem (blkAddr + BitVec.ofNat 64 (j * 4)) 4).setWidth 32) = blkWords j := by
+        intro j hj; have hd := lay.w_blk_disj i j (by omega) hj
+        simp only [st1, m1, rd4_wr4_other _ _ _ _ hd.1 hd.2]; exact hblk j hj
+      obtain ⟨st', hrun', hr0, hr1, hr2, hr3, hr12, hr20, hr21, hr22, hr23, hw', hst', hk'⟩ :=
+        ih (i + 1) st1 d (by omega) (by omega)
+          (by simp [st1, getReg, setReg]; exact hx0)
+          (by simp [st1, getReg, setReg]; exact hx1)
+          (by simp [st1, getReg, setReg]; exact hx2)
+          (by simp [st1, getReg, setReg]; exact hx3)
+          (by simp [st1, getReg, setReg])
+          hblk1 hst1_w
+      refine ⟨st', ?_, hr0, hr1, hr2, hr3, hr12, ?_, ?_, ?_, ?_, hw', ?_, ?_⟩
+      · rw [show d + 6 * (rem + 1) = (d + 6 * rem) + 6 by omega, hstep6 (d + 6 * rem), hult]
+        simp only [ite_true]; exact hrun'
+      · rw [hr20]; simp [st1, getReg, setReg]
+      · rw [hr21]; simp [st1, getReg, setReg]
+      · rw [hr22]; simp [st1, getReg, setReg]
+      · rw [hr23]; simp [st1, getReg, setReg]
+      · intro j hj; rw [hst' j hj]; exact hst1_st j hj
+      · intro j hj; rw [hk' j hj]; exact hst1_k j hj
+
+private theorem array_getD_push_eq (a : Array (BitVec 32)) (x d : BitVec 32) (i : Nat) (hi : i = a.size) :
+    (a.push x).getD i d = x := by
+  subst hi; simp [Array.getD, Array.getElem_push_eq]
+
+private theorem array_getD_push_lt (a : Array (BitVec 32)) (x d : BitVec 32) (i : Nat) (hi : i < a.size) :
+    (a.push x).getD i d = a.getD i d := by
+  simp [Array.getD, hi, Nat.lt_succ_of_lt hi, Array.getElem_push_lt]
+
+private def schedStepFn (w : Array (BitVec 32)) (k : Nat) : Array (BitVec 32) :=
+  let i := k + 16
+  let wi := smallSigma1Spec (w.getD (i - 2) 0#32) + w.getD (i - 7) 0#32 +
+            smallSigma0Spec (w.getD (i - 15) 0#32) + w.getD (i - 16) 0#32
+  w.push wi
+
+/-- Phase 3: Loop 2 (PC 15..35, `21 * 48 = 1008` instructions) expands `W[16..63]` to `Crypto.scheduleSpec`. -/
+private theorem sha256block_sched_loop (blkAddr stAddr wAddr kAddr : Cell)
+    (lay : Sha256BlockLayout blkAddr stAddr wAddr kAddr) :
+    ∀ (rem k : Nat) (w : Array (BitVec 32)) (st : A64.State) (d : Nat),
+      k + rem = 48 → rem > 0 → w.size = k + 16 →
+      getReg st 1 = stAddr → getReg st 2 = wAddr → getReg st 3 = kAddr →
+      getReg st 12 = BitVec.ofNat 64 (k + 16) →
+      (∀ j < k + 16, (rd st.mem (wAddr + BitVec.ofNat 64 (j * 4)) 4).setWidth 32 = w.getD j 0#32) →
+      let wFinal := ((List.range rem).map (· + k)).foldl schedStepFn w
+      ∃ st', A64.run AsmPrims.w_sha256block (d + 21 * rem) 15 st = A64.run AsmPrims.w_sha256block d 36 st' ∧
+        getReg st' 1 = stAddr ∧ getReg st' 2 = wAddr ∧ getReg st' 3 = kAddr ∧
+        getReg st' 20 = getReg st 20 ∧ getReg st' 21 = getReg st 21 ∧
+        getReg st' 22 = getReg st 22 ∧ getReg st' 23 = getReg st 23 ∧
+        (∀ j < 64, (rd st'.mem (wAddr + BitVec.ofNat 64 (j * 4)) 4).setWidth 32 = wFinal.getD j 0#32) ∧
+        (∀ j < 8, rd st'.mem (stAddr + BitVec.ofNat 64 (j * 8)) 8 = rd st.mem (stAddr + BitVec.ofNat 64 (j * 8)) 8) ∧
+        (∀ j < 64, rd st'.mem (kAddr + BitVec.ofNat 64 (j * 8)) 8 = rd st.mem (kAddr + BitVec.ofNat 64 (j * 8)) 8) := by
+  intro rem
+  induction rem with
+  | zero => intro _ _ _ _ _ h; omega
+  | succ rem ih =>
+    intro k w st d hk _ hsz hx1 hx2 hx3 hx12 hw
+    let i := k + 16
+    obtain ⟨st1, hrun1, hmem1, _, hr1_1, hr2_1, hr3_1, hr12_1, hr20_1, hr21_1, hr22_1, hr23_1⟩ :=
+      sha256block_sched_step wAddr i (by omega) (by omega) st hx2 hx12 (d + 21 * rem)
+    have hw2  : (rd st.mem (wAddr + BitVec.ofNat 64 ((i - 2) * 4)) 4).setWidth 32 = w.getD (i - 2) 0#32 := hw (i - 2) (by omega)
+    have hw7  : (rd st.mem (wAddr + BitVec.ofNat 64 ((i - 7) * 4)) 4).setWidth 32 = w.getD (i - 7) 0#32 := hw (i - 7) (by omega)
+    have hw15 : (rd st.mem (wAddr + BitVec.ofNat 64 ((i - 15) * 4)) 4).setWidth 32 = w.getD (i - 15) 0#32 := hw (i - 15) (by omega)
+    have hw16 : (rd st.mem (wAddr + BitVec.ofNat 64 ((i - 16) * 4)) 4).setWidth 32 = w.getD (i - 16) 0#32 := hw (i - 16) (by omega)
+    let w1 := schedStepFn w k
+    have hmem1' : st1.mem = wr st.mem (wAddr + BitVec.ofNat 64 (i * 4)) 4 (ze (w1.getD i 0#32)) := by
+      have hget : w1.getD i 0#32 =
+          smallSigma1Spec (w.getD (i - 2) 0#32) + w.getD (i - 7) 0#32 +
+          smallSigma0Spec (w.getD (i - 15) 0#32) + w.getD (i - 16) 0#32 :=
+        array_getD_push_eq w _ 0#32 i hsz.symm
+      rw [hmem1, hget, hw2, hw7, hw15, hw16]
+    have hw1_agree : ∀ j < (k + 1) + 16,
+        (rd st1.mem (wAddr + BitVec.ofNat 64 (j * 4)) 4).setWidth 32 = w1.getD j 0#32 := by
+      intro j hj
+      by_cases hji : j = i
+      · subst hji; rw [hmem1', rd4_wr4_same, setWidth_ze]
+      · have hd := lay.w_disj i j (by omega) (by omega) (by omega)
+        rw [hmem1', rd4_wr4_other _ _ _ _ hd.1 hd.2, hw j (by omega)]
+        exact (array_getD_push_lt w _ 0#32 j (by omega)).symm
+    have hst1_st : ∀ j < 8, rd st1.mem (stAddr + BitVec.ofNat 64 (j * 8)) 8 = rd st.mem (stAddr + BitVec.ofNat 64 (j * 8)) 8 := by
+      intro j hj; have hd := lay.w_st_disj i j (by omega) hj; rw [hmem1', rd8_wr4_other _ _ _ _ hd.1 hd.2]
+    have hst1_k : ∀ j < 64, rd st1.mem (kAddr + BitVec.ofNat 64 (j * 8)) 8 = rd st.mem (kAddr + BitVec.ofNat 64 (j * 8)) 8 := by
+      intro j hj; have hd := lay.w_k_disj i j (by omega) hj; rw [hmem1', rd8_wr4_other _ _ _ _ hd.1 hd.2]
+    have hfold : ((List.range (rem + 1)).map (· + k)).foldl schedStepFn w =
+        ((List.range rem).map (· + (k + 1))).foldl schedStepFn w1 := by
+      rw [range_map_add_succ, List.foldl_cons]
+    by_cases hlast : rem = 0
+    · subst hlast
+      have hi63 : i = 63 := by omega
+      have hnotlt : ¬ (i + 1 < 64) := by omega
+      rw [hfold]
+      simp only [List.range_zero, List.map_nil, List.foldl_nil]
+      refine ⟨st1, ?_, hr1_1.trans hx1, hr2_1, hr3_1.trans hx3, hr20_1, hr21_1, hr22_1, hr23_1, ?_, hst1_st, hst1_k⟩
+      · simpa [hnotlt] using hrun1
+      · intro j hj; exact hw1_agree j (by omega)
+    · have hlt : i + 1 < 64 := by omega
+      have hsz1 : w1.size = (k + 1) + 16 := by simp [w1, schedStepFn, hsz]
+      obtain ⟨st', hrun', hr1', hr2', hr3', hr20', hr21', hr22', hr23', hw', hst', hk'⟩ :=
+        ih (k + 1) w1 st1 d (by omega) (by omega) hsz1
+          (hr1_1.trans hx1) hr2_1 (hr3_1.trans hx3)
+          (by rw [hr12_1])
+          hw1_agree
+      rw [hfold]
+      refine ⟨st', ?_, hr1', hr2', hr3', hr20'.trans hr20_1, hr21'.trans hr21_1, hr22'.trans hr22_1, hr23'.trans hr23_1, hw', ?_, ?_⟩
+      · rw [show d + 21 * (rem + 1) = (d + 21 * rem) + 21 by omega, hrun1]
+        simp only [hlt, ite_true]; exact hrun'
+      · intro j hj; rw [hst' j hj]; exact hst1_st j hj
+      · intro j hj; rw [hk' j hj]; exact hst1_k j hj
+
+/-- Phase 4: Load working variables `w4..w11` from `stAddr[0..7]` and set `x12 = 0` (PC 36..40, 5 instructions). -/
+private theorem sha256block_load_vars (st : A64.State) (stAddr : Cell) (hx1 : getReg st 1 = stAddr) :
+    ∀ d, ∃ st',
+      A64.run AsmPrims.w_sha256block (d + 5) 36 st = A64.run AsmPrims.w_sha256block d 41 st' ∧
+      st'.mem = st.mem ∧
+      getReg st' 1 = stAddr ∧ getReg st' 2 = getReg st 2 ∧ getReg st' 3 = getReg st 3 ∧
+      getReg st' 12 = 0#64 ∧
+      getReg st' 20 = getReg st 20 ∧ getReg st' 21 = getReg st 21 ∧
+      getReg st' 22 = getReg st 22 ∧ getReg st' 23 = getReg st 23 ∧
+      (getReg st' 4).setWidth 32  = (rd st.mem (stAddr + 0#64) 8).setWidth 32 ∧
+      (getReg st' 5).setWidth 32  = (rd st.mem (stAddr + 8#64) 8).setWidth 32 ∧
+      (getReg st' 6).setWidth 32  = (rd st.mem (stAddr + 16#64) 8).setWidth 32 ∧
+      (getReg st' 7).setWidth 32  = (rd st.mem (stAddr + 24#64) 8).setWidth 32 ∧
+      (getReg st' 8).setWidth 32  = (rd st.mem (stAddr + 32#64) 8).setWidth 32 ∧
+      (getReg st' 9).setWidth 32  = (rd st.mem (stAddr + 40#64) 8).setWidth 32 ∧
+      (getReg st' 10).setWidth 32 = (rd st.mem (stAddr + 48#64) 8).setWidth 32 ∧
+      (getReg st' 11).setWidth 32 = (rd st.mem (stAddr + 56#64) 8).setWidth 32 := by
+  intro d
+  have hx1' : st.regs 1 = stAddr := by simpa [getReg] using hx1
+  have h0_8  : stAddr + 0#64 + 8#64 = stAddr + 8#64 := by bv_omega
+  have h16_8 : stAddr + 16#64 + 8#64 = stAddr + 24#64 := by bv_omega
+  have h32_8 : stAddr + 32#64 + 8#64 = stAddr + 40#64 := by bv_omega
+  have h48_8 : stAddr + 48#64 + 8#64 = stAddr + 56#64 := by bv_omega
+  let st' : A64.State :=
+    { regs := fun r =>
+        if r = 12 then 0#64
+        else if r = 11 then rd st.mem (stAddr + 56#64) 8
+        else if r = 10 then rd st.mem (stAddr + 48#64) 8
+        else if r = 9 then rd st.mem (stAddr + 40#64) 8
+        else if r = 8 then rd st.mem (stAddr + 32#64) 8
+        else if r = 7 then rd st.mem (stAddr + 24#64) 8
+        else if r = 6 then rd st.mem (stAddr + 16#64) 8
+        else if r = 5 then rd st.mem (stAddr + 8#64) 8
+        else if r = 4 then rd st.mem (stAddr + 0#64) 8
+        else st.regs r
+      mem := st.mem
+      flags := st.flags }
+  refine ⟨st', ?_, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [run_step _ (d + 4) 36 st _ rfl]; simp only [A64.step, getReg, setReg, hx1', h0_8,
+      show BitVec.ofInt 64 0 = 0#64 from rfl,
+      show (1 : A64.Reg) ≠ 31 by decide, show (4 : A64.Reg) ≠ 31 by decide, show (5 : A64.Reg) ≠ 31 by decide, ite_false]
+    rw [run_step _ (d + 3) 37 _ _ rfl]; simp only [A64.step, getReg, setReg, hx1', h16_8,
+      show BitVec.ofInt 64 16 = 16#64 from rfl,
+      show (1 : A64.Reg) ≠ 31 by decide, show (6 : A64.Reg) ≠ 31 by decide, show (7 : A64.Reg) ≠ 31 by decide,
+      show (1 : A64.Reg) ≠ 4 by decide, show (1 : A64.Reg) ≠ 5 by decide, ite_false]
+    rw [run_step _ (d + 2) 38 _ _ rfl]; simp only [A64.step, getReg, setReg, hx1', h32_8,
+      show BitVec.ofInt 64 32 = 32#64 from rfl,
+      show (1 : A64.Reg) ≠ 31 by decide, show (8 : A64.Reg) ≠ 31 by decide, show (9 : A64.Reg) ≠ 31 by decide,
+      show (1 : A64.Reg) ≠ 4 by decide, show (1 : A64.Reg) ≠ 5 by decide,
+      show (1 : A64.Reg) ≠ 6 by decide, show (1 : A64.Reg) ≠ 7 by decide, ite_false]
+    rw [run_step _ (d + 1) 39 _ _ rfl]; simp only [A64.step, getReg, setReg, hx1', h48_8,
+      show BitVec.ofInt 64 48 = 48#64 from rfl,
+      show (1 : A64.Reg) ≠ 31 by decide, show (10 : A64.Reg) ≠ 31 by decide, show (11 : A64.Reg) ≠ 31 by decide,
+      show (1 : A64.Reg) ≠ 4 by decide, show (1 : A64.Reg) ≠ 5 by decide,
+      show (1 : A64.Reg) ≠ 6 by decide, show (1 : A64.Reg) ≠ 7 by decide,
+      show (1 : A64.Reg) ≠ 8 by decide, show (1 : A64.Reg) ≠ 9 by decide, ite_false]
+    rw [run_step _ d 40 _ _ rfl]; simp only [A64.step, getReg, setReg,
+      show (12 : A64.Reg) ≠ 31 by decide, show (40 + 1 : Nat) = 41 from rfl, ite_false]
+    congr 1
+  · simp [st', getReg]; exact hx1'
+  · simp [st', getReg]
+  · simp [st', getReg]
+  · simp [st', getReg]
+  · simp [st', getReg]
+  · simp [st', getReg]
+  · simp [st', getReg]
+  · simp [st', getReg]
+  · simp [st', getReg]
+  · simp [st', getReg]
+  · simp [st', getReg]
+  · simp [st', getReg]
+  · simp [st', getReg]
+  · simp [st', getReg]
+  · simp [st', getReg]
+  · simp [st', getReg]
+
+/-- Phase 5: Loop 3 (PC 41..72, `32 * 64 = 2048` instructions) runs all 64 FIPS 180-4 compression rounds. -/
+private theorem sha256block_round_loop (wAddr kAddr : Cell) (wArr : Array (BitVec 32)) :
+    ∀ (rem i : Nat) (v : ShaVars) (st : A64.State) (d : Nat),
+      i + rem = 64 → rem > 0 →
+      getReg st 2 = wAddr → getReg st 3 = kAddr →
+      getReg st 12 = BitVec.ofNat 64 i →
+      (getReg st 4).setWidth 32  = v.1 ∧
+      (getReg st 5).setWidth 32  = v.2.1 ∧
+      (getReg st 6).setWidth 32  = v.2.2.1 ∧
+      (getReg st 7).setWidth 32  = v.2.2.2.1 ∧
+      (getReg st 8).setWidth 32  = v.2.2.2.2.1 ∧
+      (getReg st 9).setWidth 32  = v.2.2.2.2.2.1 ∧
+      (getReg st 10).setWidth 32 = v.2.2.2.2.2.2.1 ∧
+      (getReg st 11).setWidth 32 = v.2.2.2.2.2.2.2 →
+      (∀ j < 64, (rd st.mem (kAddr + BitVec.ofNat 64 (j * 8)) 8).setWidth 32 = k256Array.getD j 0#32) →
+      (∀ j < 64, (rd st.mem (wAddr + BitVec.ofNat 64 (j * 4)) 4).setWidth 32 = wArr.getD j 0#32) →
+      let vEnd := ((List.range rem).map (· + i)).foldl (fun acc idx => shaRoundSpec (k256Array.getD idx 0#32) (wArr.getD idx 0#32) acc) v
+      ∃ st', A64.run AsmPrims.w_sha256block (d + 32 * rem) 41 st = A64.run AsmPrims.w_sha256block d 73 st' ∧
+        st'.mem = st.mem ∧
+        getReg st' 1 = getReg st 1 ∧
+        getReg st' 20 = getReg st 20 ∧ getReg st' 21 = getReg st 21 ∧
+        getReg st' 22 = getReg st 22 ∧ getReg st' 23 = getReg st 23 ∧
+        (getReg st' 4).setWidth 32  = vEnd.1 ∧
+        (getReg st' 5).setWidth 32  = vEnd.2.1 ∧
+        (getReg st' 6).setWidth 32  = vEnd.2.2.1 ∧
+        (getReg st' 7).setWidth 32  = vEnd.2.2.2.1 ∧
+        (getReg st' 8).setWidth 32  = vEnd.2.2.2.2.1 ∧
+        (getReg st' 9).setWidth 32  = vEnd.2.2.2.2.2.1 ∧
+        (getReg st' 10).setWidth 32 = vEnd.2.2.2.2.2.2.1 ∧
+        (getReg st' 11).setWidth 32 = vEnd.2.2.2.2.2.2.2 := by
+  intro rem
+  induction rem with
+  | zero => intro _ _ _ _ _ h; omega
+  | succ rem ih =>
+    rintro i ⟨a, b, c, dv, ev, f, g, h⟩ st d hi _ hx2 hx3 hx12 ⟨h4, h5, h6, h7, h8, h9, h10, h11⟩ hk hw
+    have hi64 : i < 64 := by omega
+    obtain ⟨st1, hrun1, hmem1, hr1, hr2, hr3, hr12, hr20, hr21, hr22, hr23,
+            ha', hb', hc', hd', he', hf', hg', hh'⟩ :=
+      sha256block_round_step wAddr kAddr i hi64 a b c dv ev f g h st
+        hx2 hx3 hx12 h4 h5 h6 h7 h8 h9 h10 h11 (d + 32 * rem)
+    have hki : (rd st.mem (kAddr + BitVec.ofNat 64 (i * 8)) 8).setWidth 32 = k256Array.getD i 0#32 := hk i hi64
+    have hwi : (rd st.mem (wAddr + BitVec.ofNat 64 (i * 4)) 4).setWidth 32 = wArr.getD i 0#32 := hw i hi64
+    let v1 := shaRoundSpec (k256Array.getD i 0#32) (wArr.getD i 0#32) (a, b, c, dv, ev, f, g, h)
+    have hv1 : (getReg st1 4).setWidth 32 = v1.1 ∧ (getReg st1 5).setWidth 32 = v1.2.1 ∧
+        (getReg st1 6).setWidth 32 = v1.2.2.1 ∧ (getReg st1 7).setWidth 32 = v1.2.2.2.1 ∧
+        (getReg st1 8).setWidth 32 = v1.2.2.2.2.1 ∧ (getReg st1 9).setWidth 32 = v1.2.2.2.2.2.1 ∧
+        (getReg st1 10).setWidth 32 = v1.2.2.2.2.2.2.1 ∧ (getReg st1 11).setWidth 32 = v1.2.2.2.2.2.2.2 := by
+      simp only [v1, shaRoundSpec, ← hki, ← hwi]
+      exact ⟨ha', hb', hc', hd', he', hf', hg', hh'⟩
+    have hfold : ((List.range (rem + 1)).map (· + i)).foldl
+        (fun acc idx => shaRoundSpec (k256Array.getD idx 0#32) (wArr.getD idx 0#32) acc) (a, b, c, dv, ev, f, g, h) =
+        ((List.range rem).map (· + (i + 1))).foldl
+        (fun acc idx => shaRoundSpec (k256Array.getD idx 0#32) (wArr.getD idx 0#32) acc) v1 := by
+      rw [range_map_add_succ, List.foldl_cons]
+    by_cases hlast : rem = 0
+    · subst hlast
+      have hnotlt : ¬ (i + 1 < 64) := by omega
+      rw [hfold]
+      simp only [List.range_zero, List.map_nil, List.foldl_nil]
+      refine ⟨st1, ?_, hmem1, hr1, hr20, hr21, hr22, hr23, hv1.1, hv1.2.1, hv1.2.2.1, hv1.2.2.2.1,
+        hv1.2.2.2.2.1, hv1.2.2.2.2.2.1, hv1.2.2.2.2.2.2.1, hv1.2.2.2.2.2.2.2⟩
+      simpa [hnotlt] using hrun1
+    · have hlt : i + 1 < 64 := by omega
+      obtain ⟨st', hrun', hmem', hr1', hr20', hr21', hr22', hr23', hv'⟩ :=
+        ih (i + 1) v1 st1 d (by omega) (by omega) hr2 hr3 hr12 hv1
+          (by intro j hj; rw [hmem1]; exact hk j hj)
+          (by intro j hj; rw [hmem1]; exact hw j hj)
+      rw [hfold]
+      refine ⟨st', ?_, hmem'.trans hmem1, hr1'.trans hr1, hr20'.trans hr20, hr21'.trans hr21,
+        hr22'.trans hr22, hr23'.trans hr23, hv'⟩
+      rw [show d + 32 * (rem + 1) = (d + 32 * rem) + 32 by omega, hrun1]
+      simp only [hlt, ite_true]; exact hrun'
+
+/-- **V5 ↔ V8 Crowning Theorem (`AsmPrims.w_sha256block` refines `Crypto.sha256Compress`):**
+Running the complete 90-instruction disassembled AArch64 `w_sha256block` from `build/virt/kernel.o`
+for 3,183 instructions from PC 0 pops `(block, state, wbuf, ktable)` from the Forth data stack,
+preserves `x21` (RSP) and `x23` (UP), and updates `state[0..7]` to the **EXACT** FIPS 180-4
+compression output `Crypto.sha256Compress h blk`! -/
+theorem sha256_block_asm_refines (st : A64.State)
+    (blkAddr stAddr wAddr kAddr nextTos : Cell)
+    (h : Array (BitVec 32)) (blk : List (BitVec 8))
+    (lay : Sha256BlockLayout blkAddr stAddr wAddr kAddr)
+    (htos : getReg st 22 = kAddr)
+    (h1 : rd st.mem (getReg st 20) 8 = wAddr)
+    (h2 : rd st.mem (getReg st 20 + 8#64) 8 = stAddr)
+    (h3 : rd st.mem (getReg st 20 + 16#64) 8 = blkAddr)
+    (h4 : rd st.mem (getReg st 20 + 24#64) 8 = nextTos)
+    (hblkBytes : ∀ i < 64, st.mem (blkAddr + BitVec.ofNat 64 i) = blk.toArray.getD i 0#8)
+    (hstate : ∀ j < 8, (rd st.mem (stAddr + BitVec.ofNat 64 (j * 8)) 8).setWidth 32 = h.getD j 0#32)
+    (hktab : ∀ j < 64, (rd st.mem (kAddr + BitVec.ofNat 64 (j * 8)) 8).setWidth 32 = k256Array.getD j 0#32) :
+    ∃ st', A64.run AsmPrims.w_sha256block 3183 0 st = .ok st' ∧
+      getReg st' 20 = getReg st 20 + 32#64 ∧
+      getReg st' 21 = getReg st 21 ∧
+      getReg st' 22 = nextTos ∧
+      getReg st' 23 = getReg st 23 ∧
+      ∀ j : Fin 8, (rd st'.mem (stAddr + BitVec.ofNat 64 (j.val * 8)) 8).setWidth 32 =
+        (sha256Compress h blk).getD j.val 0#32 := by
+  -- Phase 1: Prologue (9 steps: 3183 -> 3174)
+  obtain ⟨st0, hrun0, hmem0, hx0_0, hx1_0, hx2_0, hx3_0, hx12_0, hr20_0, hr21_0, hr22_0, hr23_0⟩ :=
+    sha256block_prologue st blkAddr stAddr wAddr kAddr nextTos htos h1 h2 h3 h4 3174
+  -- Phase 2: 16-word BE load loop (96 steps: 3174 -> 3078)
+  let w16 := parseBlock64 blk
+  have hblk_words : ∀ j < 16,
+      rev32Val ((rd st0.mem (blkAddr + BitVec.ofNat 64 (j * 4)) 4).setWidth 32) = w16.getD j 0#32 := by
+    intro j hj
+    rw [rev32_rd4_eq_be32, hmem0]
+    have ha0 : blkAddr + BitVec.ofNat 64 (j * 4) = blkAddr + BitVec.ofNat 64 (4 * j) := by bv_omega
+    have ha1 : blkAddr + BitVec.ofNat 64 (4 * j) + 1#64 = blkAddr + BitVec.ofNat 64 (4 * j + 1) := by bv_omega
+    have ha2 : blkAddr + BitVec.ofNat 64 (4 * j) + 2#64 = blkAddr + BitVec.ofNat 64 (4 * j + 2) := by bv_omega
+    have ha3 : blkAddr + BitVec.ofNat 64 (4 * j) + 3#64 = blkAddr + BitVec.ofNat 64 (4 * j + 3) := by bv_omega
+    rw [ha0, ha1, ha2, ha3,
+        hblkBytes (4 * j) (by omega), hblkBytes (4 * j + 1) (by omega),
+        hblkBytes (4 * j + 2) (by omega), hblkBytes (4 * j + 3) (by omega)]
+    simp [w16, parseBlock64, Array.getD, hj]
+  obtain ⟨st1, hrun1, _, hx1_1, hx2_1, hx3_1, hx12_1, hr20_1, hr21_1, hr22_1, hr23_1, hw16_1, hst_1, hk_1⟩ :=
+    sha256block_load_loop blkAddr stAddr wAddr kAddr lay (fun j => w16.getD j 0#32)
+      16 0 st0 3078 rfl (by omega) hx0_0 hx1_0 hx2_0 hx3_0 hx12_0 hblk_words (by intro j hj; omega)
+  -- Phase 3: 48-word schedule expansion loop (1008 steps: 3078 -> 2070)
+  have hw16_sz : w16.size = 0 + 16 := by simp [w16, parseBlock64]
+  obtain ⟨st2, hrun2, hx1_2, hx2_2, hx3_2, hr20_2, hr21_2, hr22_2, hr23_2, hw64_2, hst_2, hk_2⟩ :=
+    sha256block_sched_loop blkAddr stAddr wAddr kAddr lay 48 0 w16 st1 2070 rfl (by omega) hw16_sz
+      hx1_1 hx2_1 hx3_1 hx12_1 hw16_1
+  have hmap48 : (List.range 48).map (· + 0) = List.range 48 := by simp
+  have hw_eq : ((List.range 48).map (· + 0)).foldl schedStepFn w16 = scheduleSpec w16 := by
+    rw [hmap48]; rfl
+  rw [hw_eq] at hw64_2
+  -- Phase 4: Load working vars (5 steps: 2070 -> 2065)
+  obtain ⟨st3, hrun3, hmem3, hx1_3, hx2_3, hx3_3, hx12_3, hr20_3, hr21_3, hr22_3, hr23_3,
+          h4_3, h5_3, h6_3, h7_3, h8_3, h9_3, h10_3, h11_3⟩ :=
+    sha256block_load_vars st2 stAddr hx1_2 2065
+  have hst2_eq : ∀ j < 8, (rd st2.mem (stAddr + BitVec.ofNat 64 (j * 8)) 8).setWidth 32 = h.getD j 0#32 := by
+    intro j hj; rw [hst_2 j hj, hst_1 j hj, hmem0]; exact hstate j hj
+  have hk3_eq : ∀ j < 64, (rd st3.mem (kAddr + BitVec.ofNat 64 (j * 8)) 8).setWidth 32 = k256Array.getD j 0#32 := by
+    intro j hj; rw [hmem3, hk_2 j hj, hk_1 j hj, hmem0]; exact hktab j hj
+  have hw3_eq : ∀ j < 64, (rd st3.mem (wAddr + BitVec.ofNat 64 (j * 4)) 4).setWidth 32 = (scheduleSpec w16).getD j 0#32 := by
+    intro j hj; rw [hmem3]; exact hw64_2 j hj
+  -- Phase 5: 64 compression rounds (2048 steps: 2065 -> 17)
+  let v0 : ShaVars :=
+    (h.getD 0 0#32, h.getD 1 0#32, h.getD 2 0#32, h.getD 3 0#32,
+     h.getD 4 0#32, h.getD 5 0#32, h.getD 6 0#32, h.getD 7 0#32)
+  have hv0_regs : (getReg st3 4).setWidth 32 = v0.1 ∧ (getReg st3 5).setWidth 32 = v0.2.1 ∧
+      (getReg st3 6).setWidth 32 = v0.2.2.1 ∧ (getReg st3 7).setWidth 32 = v0.2.2.2.1 ∧
+      (getReg st3 8).setWidth 32 = v0.2.2.2.2.1 ∧ (getReg st3 9).setWidth 32 = v0.2.2.2.2.2.1 ∧
+      (getReg st3 10).setWidth 32 = v0.2.2.2.2.2.2.1 ∧ (getReg st3 11).setWidth 32 = v0.2.2.2.2.2.2.2 := by
+    refine ⟨h4_3.trans (hst2_eq 0 (by omega)), h5_3.trans (hst2_eq 1 (by omega)),
+            h6_3.trans (hst2_eq 2 (by omega)), h7_3.trans (hst2_eq 3 (by omega)),
+            h8_3.trans (hst2_eq 4 (by omega)), h9_3.trans (hst2_eq 5 (by omega)),
+            h10_3.trans (hst2_eq 6 (by omega)), h11_3.trans (hst2_eq 7 (by omega))⟩
+  obtain ⟨st4, hrun4, hmem4, hx1_4, hr20_4, hr21_4, hr22_4, hr23_4,
+          h4_4, h5_4, h6_4, h7_4, h8_4, h9_4, h10_4, h11_4⟩ :=
+    sha256block_round_loop wAddr kAddr (scheduleSpec w16) 64 0 v0 st3 17 rfl (by omega)
+      (hx2_3.trans hx2_2) (hx3_3.trans hx3_2) hx12_3 hv0_regs hk3_eq hw3_eq
+  let vEnd := (List.range 64).foldl (fun acc idx => shaRoundSpec (k256Array.getD idx 0#32) ((scheduleSpec w16).getD idx 0#32) acc) v0
+  have hmap64 : (List.range 64).map (· + 0) = List.range 64 := by simp
+  have hvEnd_eq : ((List.range 64).map (· + 0)).foldl
+      (fun acc idx => shaRoundSpec (k256Array.getD idx 0#32) ((scheduleSpec w16).getD idx 0#32) acc) v0 = vEnd := by
+    rw [hmap64]
+  rw [hvEnd_eq] at h4_4 h5_4 h6_4 h7_4 h8_4 h9_4 h10_4 h11_4
+  -- Phase 6: Feed-forward & exit (17 steps: 17 -> .ok st')
+  obtain ⟨st', hrun5, hr20_5, hr21_5, hr22_5, hr23_5,
+          hs0, hs1, hs2, hs3, hs4, hs5, hs6, hs7⟩ :=
+    sha256block_feedforward stAddr vEnd.1 vEnd.2.1 vEnd.2.2.1 vEnd.2.2.2.1
+      vEnd.2.2.2.2.1 vEnd.2.2.2.2.2.1 vEnd.2.2.2.2.2.2.1 vEnd.2.2.2.2.2.2.2 st4
+      (hx1_4.trans hx1_3) h4_4 h5_4 h6_4 h7_4 h8_4 h9_4 h10_4 h11_4 lay.st_disj
+  have hst4_eq : ∀ j < 8, (rd st4.mem (stAddr + BitVec.ofNat 64 (j * 8)) 8).setWidth 32 = h.getD j 0#32 := by
+    intro j hj; rw [hmem4, hmem3]; exact hst2_eq j hj
+  refine ⟨st', ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · exact hrun0.trans (hrun1.trans (hrun2.trans (hrun3.trans (hrun4.trans hrun5))))
+  · exact hr20_5.trans (hr20_4.trans (hr20_3.trans (hr20_2.trans (hr20_1.trans hr20_0))))
+  · exact hr21_5.trans (hr21_4.trans (hr21_3.trans (hr21_2.trans (hr21_1.trans hr21_0))))
+  · exact hr22_5.trans (hr22_4.trans (hr22_3.trans (hr22_2.trans (hr22_1.trans hr22_0))))
+  · exact hr23_5.trans (hr23_4.trans (hr23_3.trans (hr23_2.trans (hr23_1.trans hr23_0))))
+  · intro ⟨j, hj⟩
+    have h0' := hst4_eq 0 (by omega); have h1' := hst4_eq 1 (by omega)
+    have h2' := hst4_eq 2 (by omega); have h3' := hst4_eq 3 (by omega)
+    have h4' := hst4_eq 4 (by omega); have h5' := hst4_eq 5 (by omega)
+    have h6' := hst4_eq 6 (by omega); have h7' := hst4_eq 7 (by omega)
+    have hcomp : sha256Compress h blk =
+        #[h.getD 0 0#32 + vEnd.1, h.getD 1 0#32 + vEnd.2.1, h.getD 2 0#32 + vEnd.2.2.1,
+          h.getD 3 0#32 + vEnd.2.2.2.1, h.getD 4 0#32 + vEnd.2.2.2.2.1, h.getD 5 0#32 + vEnd.2.2.2.2.2.1,
+          h.getD 6 0#32 + vEnd.2.2.2.2.2.2.1, h.getD 7 0#32 + vEnd.2.2.2.2.2.2.2] := by
+      unfold sha256Compress
+      dsimp only
+    rw [hcomp]
+    have harr8 : ∀ (x0 x1 x2 x3 x4 x5 x6 x7 d : BitVec 32),
+        #[x0, x1, x2, x3, x4, x5, x6, x7].getD 0 d = x0 ∧
+        #[x0, x1, x2, x3, x4, x5, x6, x7].getD 1 d = x1 ∧
+        #[x0, x1, x2, x3, x4, x5, x6, x7].getD 2 d = x2 ∧
+        #[x0, x1, x2, x3, x4, x5, x6, x7].getD 3 d = x3 ∧
+        #[x0, x1, x2, x3, x4, x5, x6, x7].getD 4 d = x4 ∧
+        #[x0, x1, x2, x3, x4, x5, x6, x7].getD 5 d = x5 ∧
+        #[x0, x1, x2, x3, x4, x5, x6, x7].getD 6 d = x6 ∧
+        #[x0, x1, x2, x3, x4, x5, x6, x7].getD 7 d = x7 :=
+      fun _ _ _ _ _ _ _ _ _ => ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    have ha := harr8 (h.getD 0 0#32 + vEnd.1) (h.getD 1 0#32 + vEnd.2.1) (h.getD 2 0#32 + vEnd.2.2.1)
+      (h.getD 3 0#32 + vEnd.2.2.2.1) (h.getD 4 0#32 + vEnd.2.2.2.2.1) (h.getD 5 0#32 + vEnd.2.2.2.2.2.1)
+      (h.getD 6 0#32 + vEnd.2.2.2.2.2.2.1) (h.getD 7 0#32 + vEnd.2.2.2.2.2.2.2) 0#32
+    rcases j with _ | _ | _ | _ | _ | _ | _ | _ | j'
+    · dsimp only; rw [hs0, setWidth_ze, h0', ha.1]
+    · dsimp only; rw [hs1, setWidth_ze, h1', ha.2.1]
+    · dsimp only; rw [hs2, setWidth_ze, h2', ha.2.2.1]
+    · dsimp only; rw [hs3, setWidth_ze, h3', ha.2.2.2.1]
+    · dsimp only; rw [hs4, setWidth_ze, h4', ha.2.2.2.2.1]
+    · dsimp only; rw [hs5, setWidth_ze, h5', ha.2.2.2.2.2.1]
+    · dsimp only; rw [hs6, setWidth_ze, h6', ha.2.2.2.2.2.2.1]
+    · dsimp only; rw [hs7, setWidth_ze, h7', ha.2.2.2.2.2.2.2]
+    · omega
+
 end OS4.Sha256Asm

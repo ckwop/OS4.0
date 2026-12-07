@@ -809,17 +809,15 @@ This removes the largest trusted piece, the primitive models.
     test vectors by kernel `decide`; `hmac32_equiv_hmac` proves the fast-path
     `hmac32` optimization matches full RFC 2104 HMAC on any 32-byte input;
     compiled `xor-32` and `(pbkdf2)`'s `n < 1` `-24` guard proven.
-  - **AArch64 assembly refinement (`Sha256Asm.lean`, V5 ↔ V8 bridge, #164):**
+  - **AArch64 assembly refinement (`Sha256Asm.lean`, V5 ↔ V8 bridge, #164–#165):**
     extracted `w_sha256out` (12 instructions) and `w_sha256block` (90
     instructions) directly from `build/virt/kernel.o` into `OS4.AsmPrims` and
-    proved: `sha256_out_asm_refines` (exact 32 big-endian digest bytes written,
-    outside memory preserved, stack popped cleanly), `rev32_rd4_eq_be32`
-    (16-word big-endian load equals `Crypto.be32Spec`),
-    `sha256block_sched_step` (every message-schedule iteration matches FIPS
-    180-4 `smallSigma1/smallSigma0`), `sha256block_round_step` (every
-    compression round updates `w4..w11` to `Crypto.shaRoundSpec` with zero
-    memory writes), and `sha256block_feedforward` (adds `w4..w11` mod `2^32`
-    into `state[0..7]` and exits via `.next`).
+    proved full end-to-end refinement: `sha256_out_asm_refines` (exact 32
+    big-endian digest bytes written, outside memory preserved, stack popped
+    cleanly) and `sha256_block_asm_refines` (full 90-instruction, 3,183-step
+    execution from PC 0 to `.next`, composing prologue, 16-word BE load,
+    48-word message schedule, 64 compression rounds, and feed-forward epilogue
+    directly to `Crypto.sha256Compress`).
 
 ### V11: FAT32 / App-disk parser safety — S
 
@@ -874,13 +872,17 @@ step counts. V2, V4 and V6 all depend on it.
   - **Writes (`Footprint.lean`, #111):** every primitive's footprint,
     `thread_foot` and `loopThread_foot`, and all 903 words' write footprints
     generated and proven.
-  - **Reads & noninterference (`ReadFootprint.lean`, #164):** defines
-    `MemAgree`, `inRange`, `ReadsOnly`, and `NonInterf`; proves primitive
-    noninterference (`readsOnly_pure`, `readsOnly_fetch`, `readsOnly_cfetch`,
-    `nonInterf_store`, `nonInterf_cstore`), compositional combinators
-    (`readsOnly_bind`, `readsOnly_run`, `readsOnly_thread`), and concrete
-    noninterference theorems directly on compiled OS 4.0 words (`le16`, `le32`,
-    `n16@`, `n32@`, `n16!`, `bytes-differ`, `power-of-2?`, `?cluster`).
+  - **Reads & noninterference (`ReadFootprint.lean`, `ReadFoots.lean`, #164–#165):**
+    defines `MemAgree`, `inRange`, `ReadsOnly`, `NonInterf`, `PureRead`, and
+    `AllPure`; proves primitive noninterference (`readsOnly_pure`,
+    `readsOnly_fetch`, `readsOnly_cfetch`, `nonInterf_store`,
+    `nonInterf_cstore`, and all 32 pure primitives), compositional combinators
+    (`readsOnly_bind`, `readsOnly_run`, `readsOnly_thread`,
+    `readsOnly_loopThread`), concrete noninterference theorems on compiled
+    parsers/crypto (`le16`, `le32`, `n16@`, `n32@`, `n16!`, `bytes-differ`,
+    `power-of-2?`, `?cluster`), and automated whole-dictionary proofs
+    (`tools/gen-read-foots.py` → `ReadFoots.lean`) certifying `PureRead` for
+    **518 / 1,078** compiled OS 4.0 words.
 
 ### V10: Proofs for an app — M
 
@@ -918,6 +920,8 @@ An app is verified as the base is, in its own repository, against a tagged
   to a late boot file, but eight or nine minutes after a change to `core.fs`
   or the model (TD-30). Until a typical change re-proves in a minute or two,
   the proofs are a gate of their own: `make proofs`, run at each milestone.
-- **Model drift:** each new kind of proof adds generated semantics beside the
-  plain one (step counts now). Footprints are proven over the plain one (#111). Proving them equal is cheaper
-  while there are few, so do it as part of V9.
+- **Model drift:** `OS4.YieldEquiv` (#165) proves `OS4.Yield`'s step-counted
+  semantics (`runT`, `threadT`, `Cost`) semantically equivalent to
+  `OS4.Machine` (`run`, `loopThread`, `thread`) on every non-watchdog run,
+  closing the model-drift risk between the two semantics. Footprints are
+  proven directly over `OS4.Machine` (#111, #164).

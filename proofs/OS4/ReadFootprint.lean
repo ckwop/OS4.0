@@ -1,5 +1,6 @@
 import OS4.Machine
 import OS4.Memory
+import OS4.Loops
 import OS4.Words
 import OS4.Files
 import OS4.Crypto
@@ -377,6 +378,202 @@ theorem readsOnly_thread (code : List Ins) (R : Cell → Prop)
     (hcalls : ∀ ins ∈ code, ∀ f, ins = .call f → ReadsOnly (fun _ => R) f) :
     ReadsOnly (fun _ => R) (thread code) :=
   readsOnly_run code R hcalls code.length 0
+
+/-- **Compositional `loopThread` noninterference:** lifts `readsOnly_run` to `loopThread code`. -/
+theorem readsOnly_loopThread (code : List Ins) (R : Cell → Prop)
+    (hcalls : ∀ ins ∈ code, ∀ f, ins = .call f → ReadsOnly (fun _ => R) f) :
+    ReadsOnly (fun _ => R) (loopThread code) := by
+  intro s m2 hagree
+  unfold loopThread
+  have hiff : (∃ n, ¬ outOfFuel (run code n 0 s)) ↔
+      (∃ n, ¬ outOfFuel (run code n 0 { s with mem := m2 })) := by
+    constructor <;> rintro ⟨n, hn⟩
+    · refine ⟨n, ?_⟩
+      have h := readsOnly_run code R hcalls n 0 s m2 hagree
+      cases hr : run code n 0 s with
+      | ok s' => rw [hr] at h; rw [h.2]; exact fun hf => hf
+      | error e => rw [hr] at h hn; rw [h.2]; exact hn
+    · refine ⟨n, ?_⟩
+      have h := readsOnly_run code R hcalls n 0 s m2 hagree
+      cases hr : run code n 0 s with
+      | ok s' => exact fun hf => hf
+      | error e => rw [hr] at h; rw [h.2] at hn; exact hn
+  by_cases h1 : ∃ n, ¬ outOfFuel (run code n 0 s)
+  · have h2 : ∃ n, ¬ outOfFuel (run code n 0 { s with mem := m2 }) := hiff.mp h1
+    simp only [h1, dite_true]
+    let n1 := Classical.choose h1
+    have hn1 : ¬ outOfFuel (run code n1 0 s) := Classical.choose_spec h1
+    have hr := readsOnly_run code R hcalls n1 0 s m2 hagree
+    cases hrun1 : run code n1 0 s with
+    | ok s' =>
+      rw [hrun1] at hr
+      have hloop2 : loopThread code { s with mem := m2 } = .ok { s' with mem := m2 } :=
+        loopThread_eq code { s with mem := m2 } n1 (.ok { s' with mem := m2 }) hr.2 (fun hf => hf)
+      unfold loopThread at hloop2
+      simp only [h2, dite_true] at hloop2
+      exact ⟨hr.1, by simp only [h2, dite_true, hloop2]⟩
+    | error e =>
+      rw [hrun1] at hr hn1
+      have hloop2 : loopThread code { s with mem := m2 } = .error { e with mem := m2 } :=
+        loopThread_eq code { s with mem := m2 } n1 (.error { e with mem := m2 }) hr.2 hn1
+      unfold loopThread at hloop2
+      simp only [h2, dite_true] at hloop2
+      exact ⟨hr.1, by simp only [h2, dite_true, hloop2]⟩
+  · have h2 : ¬ ∃ n, ¬ outOfFuel (run code n 0 { s with mem := m2 }) := fun h => h1 (hiff.mpr h)
+    simp [h1, h2, S.fail]
+
+-- ============================================================================
+-- 4b. Pure (Zero-Read, Zero-Write) Primitive Library & `AllPure` Certificate
+-- ============================================================================
+
+/-- A word that reads NO memory and writes NO memory. -/
+abbrev PureRead (f : Sem) : Prop := ReadsOnly (fun _ _ => False) f
+
+/-- Structural certificate that every `.call f` in `code` is `PureRead`. -/
+def AllPure : List Ins → Prop
+  | [] => True
+  | .call f :: rest => PureRead f ∧ AllPure rest
+  | _ :: rest => AllPure rest
+
+private theorem allPure_calls : ∀ (code : List Ins), AllPure code →
+    ∀ ins ∈ code, ∀ f, ins = .call f → PureRead f := by
+  intro code
+  induction code with
+  | nil => intro _ _ hmem; cases hmem
+  | cons hd tl ih =>
+    intro hall ins hmem f heq
+    cases hmem with
+    | head =>
+      subst heq
+      exact hall.1
+    | tail _ hmem' =>
+      cases hd with
+      | call _ => exact ih hall.2 ins hmem' f heq
+      | lit _ => exact ih hall ins hmem' f heq
+      | branch _ => exact ih hall ins hmem' f heq
+      | zbranch _ => exact ih hall ins hmem' f heq
+      | qdo _ => exact ih hall ins hmem' f heq
+      | loop _ => exact ih hall ins hmem' f heq
+      | ploop _ => exact ih hall ins hmem' f heq
+      | exit => exact ih hall ins hmem' f heq
+
+theorem pureRead_thread (code : List Ins) (h : AllPure code) : PureRead (thread code) :=
+  readsOnly_thread code (fun _ => False) (allPure_calls code h)
+
+theorem pureRead_loopThread (code : List Ins) (h : AllPure code) : PureRead (loopThread code) :=
+  readsOnly_loopThread code (fun _ => False) (allPure_calls code h)
+
+theorem pureRead_pushConst (v : Cell) : PureRead (pushConst v) := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _; simp [pushConst]
+
+theorem pureRead_userAt (off : Cell) : PureRead (userAt off) := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _; simp [userAt]
+
+theorem pureRead_doesChild (body : Cell) {code : Sem} (h : PureRead code) :
+    PureRead (doesChild body code) :=
+  fun s m2 hagree => h { s with ds := body :: s.ds } m2 hagree
+
+theorem pureRead_bin (op : Cell → Cell → Cell) : PureRead (Prim.bin op) := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _
+  cases ds with
+  | nil => simp [Prim.bin, S.fail]
+  | cons b rest => cases rest <;> simp [Prim.bin, S.fail]
+
+theorem pureRead_un (op : Cell → Cell) : PureRead (Prim.un op) := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _
+  cases ds <;> simp [Prim.un, S.fail]
+
+theorem pureRead_dup : PureRead Prim.dup := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _; cases ds <;> simp [Prim.dup, S.fail]
+theorem pureRead_drop : PureRead Prim.drop := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _; cases ds <;> simp [Prim.drop, S.fail]
+theorem pureRead_swap : PureRead Prim.swap := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _; cases ds with | nil => simp [Prim.swap, S.fail] | cons _ r => cases r <;> simp [Prim.swap, S.fail]
+theorem pureRead_over : PureRead Prim.over := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _; cases ds with | nil => simp [Prim.over, S.fail] | cons _ r => cases r <;> simp [Prim.over, S.fail]
+theorem pureRead_tor : PureRead Prim.tor := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _; cases ds <;> simp [Prim.tor, S.fail]
+theorem pureRead_rfrom : PureRead Prim.rfrom := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _; cases rs <;> simp [Prim.rfrom, S.fail]
+theorem pureRead_rfetch : PureRead Prim.rfetch := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _; cases rs <;> simp [Prim.rfetch, S.fail]
+theorem pureRead_pick : PureRead Prim.pick := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _
+  cases ds with
+  | nil => simp [Prim.pick, S.fail]
+  | cons u0 rest => cases h : rest[u0.toNat]? <;> simp [Prim.pick, h]
+theorem pureRead_depth : PureRead Prim.depth := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _; simp [Prim.depth]
+theorem pureRead_plus : PureRead Prim.plus := pureRead_bin _
+theorem pureRead_minus : PureRead Prim.minus := pureRead_bin _
+theorem pureRead_star : PureRead Prim.star := pureRead_bin _
+theorem pureRead_and : PureRead Prim.and := pureRead_bin _
+theorem pureRead_or : PureRead Prim.or := pureRead_bin _
+theorem pureRead_xor : PureRead Prim.xor := pureRead_bin _
+theorem pureRead_invert : PureRead Prim.invert := pureRead_un _
+theorem pureRead_lshift : PureRead Prim.lshift := pureRead_bin _
+theorem pureRead_rshift : PureRead Prim.rshift := pureRead_bin _
+theorem pureRead_equal : PureRead Prim.equal := pureRead_bin _
+theorem pureRead_less : PureRead Prim.less := pureRead_bin _
+theorem pureRead_uless : PureRead Prim.uless := pureRead_bin _
+theorem pureRead_zequal : PureRead Prim.zequal := pureRead_un _
+theorem pureRead_zless : PureRead Prim.zless := pureRead_un _
+theorem pureRead_slashmod : PureRead Prim.slashmod := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _
+  cases ds with
+  | nil => simp [Prim.slashmod, S.fail]
+  | cons d rest =>
+    cases rest with
+    | nil => simp [Prim.slashmod, S.fail]
+    | cons n rest' =>
+      simp only [Prim.slashmod]
+      by_cases hd0 : d = 0
+      · simp only [hd0, ite_true]; exact ⟨trivial, trivial⟩
+      · by_cases hrem : n - n.sdiv d * d ≠ 0 ∧ (n - n.sdiv d * d ^^^ d).msb = true
+        · simp only [hd0, ite_false, if_pos hrem]; exact ⟨trivial, trivial⟩
+        · simp only [hd0, hrem, ite_true, ite_false]; exact ⟨trivial, trivial⟩
+theorem pureRead_umstar : PureRead Prim.umstar := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _
+  cases ds with | nil => simp [Prim.umstar, S.fail] | cons _ r => cases r <;> simp [Prim.umstar, S.fail]
+theorem pureRead_umslashmod : PureRead Prim.umslashmod := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _
+  cases ds with
+  | nil => simp [Prim.umslashmod, S.fail]
+  | cons d rest =>
+    cases rest with
+    | nil => simp [Prim.umslashmod, S.fail]
+    | cons hi rest' =>
+      cases rest' with
+      | nil => simp [Prim.umslashmod, S.fail]
+      | cons lo rest'' =>
+        simp only [Prim.umslashmod]
+        by_cases hd0 : d = 0#64
+        · simp [hd0]
+        · by_cases hhi : ¬ hi.ult d = true <;>
+            simp [show (0 : Cell) = 0#64 from rfl, hd0, hhi]
+theorem pureRead_upfetch : PureRead Prim.upfetch := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _; simp [Prim.upfetch]
+theorem pureRead_pdo : PureRead Prim.pdo := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _
+  cases ds with | nil => simp [Prim.pdo, S.fail] | cons _ r => cases r <;> simp [Prim.pdo, S.fail]
+theorem pureRead_i : PureRead Prim.i := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _; cases rs <;> simp [Prim.i, S.fail]
+theorem pureRead_j : PureRead Prim.j := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _
+  cases h : rs[2]? <;> simp [Prim.j, h]
+theorem pureRead_unloop : PureRead Prim.unloop := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _
+  cases rs with | nil => simp [Prim.unloop, S.fail] | cons _ r => cases r <;> simp [Prim.unloop, S.fail]
+theorem pureRead_emit : PureRead Prim.emit := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _; cases ds <;> simp [Prim.emit, S.fail]
+theorem pureRead_throwM : PureRead throwM := by
+  rintro ⟨ds, rs, m, u, e⟩ m2 _
+  cases ds with
+  | nil => simp [throwM, S.fail]
+  | cons n rest =>
+    simp only [throwM]
+    by_cases hn0 : n = 0#64 <;>
+      simp [show (0 : Cell) = 0#64 from rfl, hn0]
 
 -- ============================================================================
 -- 5. Compiled OS 4.0 Parser, Serializer, Validator, & Crypto Noninterference
