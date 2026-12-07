@@ -231,27 +231,27 @@ theorem client_hello_final_conjunction (sess : Cell) (s r : List Cell) (m : Mem)
     returns `false` without activating application traffic keys. -/
 theorem tls_accept_fin_len_rejected (len : Cell) (s r : List Cell) (m : Mem) (u : Cell) (e : Nat)
     (hne : len ≠ 36#64) :
-    run Words.«(tls-accept)».code 20 215 ⟨len :: s, r, m, u, e⟩ =
+    run Words.«(tls-accept)».code 20 202 ⟨len :: s, r, m, u, e⟩ =
       .ok ⟨0#64 :: s, r, m, u, e⟩ := by
   simp [forth, run, hne]
 
-/-- Directly on compiled `Words.«(tls-accept)».code` (at PC 220): if the
+/-- Directly on compiled `Words.«(tls-accept)».code` (at PC 207): if the
     `ClientFinished` handshake message type `≠ 20`, `(tls-accept)` immediately
     returns `false` without activating application traffic keys. -/
 theorem tls_accept_fin_type_rejected (sess : Cell) (s r : List Cell) (m : Mem) (u : Cell) (e : Nat)
     (hctx : Words.«tls-ctx» ⟨s, r, m, u, e⟩ = .ok ⟨sess :: s, r, m, u, e⟩)
     (hbad : rd m (sess + 256#64) 1 ≠ 20#64) :
-    run Words.«(tls-accept)».code 20 220 ⟨s, r, m, u, e⟩ =
+    run Words.«(tls-accept)».code 20 207 ⟨s, r, m, u, e⟩ =
       .ok ⟨0#64 :: s, r, m, u, e⟩ := by
   simp [forth, run, hctx, hbad]
 
-/-- Directly on compiled `Words.«(tls-accept)».code` (at PC 242, right after
+/-- Directly on compiled `Words.«(tls-accept)».code` (at PC 229, right after
     constant-time `bytes-differ` compares the 32-byte `ClientFinished` MAC
     against `tls-cfin-ex`): any non-zero difference immediately returns `false`
     without activating `tls-cap-key` / `tls-sap-key`. -/
 theorem tls_accept_fin_mac_rejected (diff : Cell) (s r : List Cell) (m : Mem) (u : Cell) (e : Nat)
     (hne : diff ≠ 0#64) :
-    run Words.«(tls-accept)».code 20 242 ⟨diff :: s, r, m, u, e⟩ =
+    run Words.«(tls-accept)».code 20 229 ⟨diff :: s, r, m, u, e⟩ =
       .ok ⟨0#64 :: s, r, m, u, e⟩ := by
   simp [forth, run, hne]
 

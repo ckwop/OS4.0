@@ -481,14 +481,17 @@ create tls-vdata 32 allot
 
 \ ---- Public TLS 1.3 Server API (multi-task safe)
 
-: (tls-accept)  ( -- ok? )
+10000 constant tls-hs-timeout   \ default handshake timeout (ms) when io-timeout = 0
+
+: tls-active  ( -- n )          \ count currently allocated TLS session slots
+  0  #tls-sessions 0 do  i tls-slot t.used @ if 1 + then  loop ;
+
+: (tls-accept)  ( ch-len -- ok? )
   tls-zeros 32 0 fill
   0 0 tls-ehash sha256
   tls-tr-init
 
-  \ 1. Read ClientHello record (plaintext Handshake, type 22)
-  tls-read-record 0= if 2drop false exit then
-  swap 22 <> if drop false exit then
+  \ 1. Hash & parse ClientHello (already read into this session's tls-rxbuf)
   dup tls-rxbuf swap tls-tr-update
   tls-rxbuf swap tls-parse-client-hello 0= if false exit then
 
@@ -559,10 +562,22 @@ create tls-vdata 32 allot
   tls-ss 64 0 fill  tls-hs-sec 32 0 fill
   true ;
 
+: tls-run-hs  ( ch-len -- ok? )  ['] (tls-accept) tls-hs-lock locked ;
+
 : tls-accept  ( conn -- ok? )
   tls-alloc dup 0= if  2drop false exit  then
   t.conn !
-  ['] (tls-accept) tls-hs-lock locked
+  io-timeout @ >r
+  io-timeout @ 0= if tls-hs-timeout io-timeout ! then
+  \ Read ClientHello into this session's rxbuf BEFORE taking tls-hs-lock
+  tls-read-record 0= if
+    2drop  r> io-timeout !  tls-ctx tls-free  false exit
+  then
+  swap 22 <> if
+    drop  r> io-timeout !  tls-ctx tls-free  false exit
+  then
+  ['] tls-run-hs catch if  drop false  then
+  r> io-timeout !
   dup 0= if  tls-ctx tls-free  then ;
 
 \ Send application data (chunks at 16384 bytes)

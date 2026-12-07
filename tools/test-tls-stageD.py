@@ -8,6 +8,7 @@ and bare-metal OS 4.0 running on QEMU virt (AArch64):
 import os
 import re
 import select
+import socket
 import subprocess
 import sys
 import tempfile
@@ -148,9 +149,10 @@ def main():
                 ": serve-c1  ( conn -- )  cbuf1 serve-buf ;",
                 ": serve-one  ( -- )  4443 accept-connection dup tls-accept if  drop  ebuf 512 tls-recv dup 0> if  s\" ECHO: \" tls-send  ebuf swap tls-send  else drop then  tls-close  else  close-connection  then ;",
                 ": serve-conc  ( -- )  4443 accept-connection ['] serve-c0 spawn drop  4443 accept-connection ['] serve-c1 spawn drop ;",
+                ": serve-hostile  ( -- )  5 0 do serve-one loop  .\" ACTIVE:\" tls-active . cr  serve-one ;",
                 f"4443 listen",
                 f"ed-seed ed-cert {len(ed_cert)} tls-set-ed25519",
-                ': run-tls-tests  serve-one  serve-one  md-sk md-cert ' + str(len(md_cert)) + ' tls-set-mldsa65  serve-one  ed-seed ed-cert ' + str(len(ed_cert)) + ' tls-set-ed25519  serve-conc  ." TLS-TESTS-DONE" cr ;',
+                ': run-tls-tests  serve-one  serve-one  md-sk md-cert ' + str(len(md_cert)) + ' tls-set-mldsa65  serve-one  ed-seed ed-cert ' + str(len(ed_cert)) + ' tls-set-ed25519  serve-conc  serve-hostile  ." TLS-TESTS-DONE" cr ;',
                 'task tls-task',
                 "' run-tls-tests tls-task start",
                 '." SERVER-READY" cr',
@@ -205,6 +207,33 @@ def main():
             assert "ECHO: Concurrent Client A" in s1, f"Test 4 Client A failed:\n{s1}"
             assert "ECHO: Concurrent Client B" in s2, f"Test 4 Client B failed:\n{s2}"
             print("PASS Test 4: Concurrent multi-client TLS 1.3 (zero cross-session interference)!")
+
+            # ---- Test 5: Hostile / malformed TLS inputs + zero slot-leak check ----
+            print("Test 5: Hostile malformed TLS payloads + zero pool-slot leak check...")
+            hostile_payloads = [
+                b"\x16\x03\x01",                                  # 1. truncated 3B record header
+                b"GET / HTTP/1.1\r\n\r\n",                        # 2. plaintext HTTP garbage
+                b"\x16\x03\x01\x7f\xff" + b"\x00" * 16,           # 3. oversize record len > 16640
+                b"\x16\x03\x01\x00\x05\x02\x00\x00\x01\x00",      # 4. wrong handshake type (ServerHello)
+            ]
+            for payload in hostile_payloads:
+                with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+                    sock.sendall(payload)
+                    sock.shutdown(socket.SHUT_WR)
+                    sock.recv(1024)
+            # 5. Unsupported cipher suite (TLS_AES_128_GCM_SHA256 only)
+            p_bad = subprocess.run(
+                ["openssl", "s_client", "-connect", f"127.0.0.1:{port}",
+                 "-tls1_3", "-ciphersuites", "TLS_AES_128_GCM_SHA256"],
+                input=b"", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15,
+            )
+            assert "ECHO:" not in p_bad.stdout.decode(errors="replace")
+            # Confirm zero leaked TLS pool slots and server still serves a clean PQ handshake!
+            active_out = send_and_wait(proc, None, "ACTIVE:0", timeout=15.0)
+            assert "ACTIVE:0" in active_out
+            out5 = run_s_client("X25519MLKEM768", "Healthy after hostile inputs!", port)
+            assert "ECHO: Healthy after hostile inputs!" in out5, f"Test 5 recovery failed:\n{out5}"
+            print("PASS Test 5: All 5 hostile inputs rejected cleanly, 0 leaked slots, healthy recovery!")
 
             send_and_wait(proc, None, "TLS-TESTS-DONE", timeout=15.0)
             print("\nALL STAGE D END-TO-END TLS 1.3 TESTS PASSED!")
